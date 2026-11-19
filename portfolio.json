@@ -1,0 +1,14 @@
+{
+  "title": "asus-control-macos",
+  "category": "macOS Thermal & Power Control Suite",
+  "badge": "Open Source",
+  "subtitle": "Fan, Thermal & Power Control for macOS on ASUS Laptops",
+  "summary": "Full fan, thermal, and power control for ASUS TUF & ROG laptops running macOS — custom fan curves, switchable power modes, and live temperature readings, all from a native menu bar app.",
+  "bullets": [
+    "Custom fan curves and power modes that macOS never provides on ASUS hardware",
+    "Live temperature and fan-speed telemetry read straight from the machine's sensors",
+    "Reacts to hardware changes instantly — no background polling, no battery drain"
+  ],
+  "tags": ["Swift", "IOKit", "macOS Kernel Extension (C++)", "Hardware Sensors", "GitHub Actions CI"],
+  "order": 1
+}

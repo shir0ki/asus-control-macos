@@ -1,4 +1,30 @@
-# ASUS Control for macOS
+<div align="center">
+  <img src="assets/social-preview.svg" alt="ASUS Control for macOS" width="860" />
+
+  <h1>ASUS Control for macOS</h1>
+
+  <p>
+    <a href="https://github.com/ixboss/asus-control-macos/releases/latest"><img src="https://img.shields.io/github/v/release/ixboss/asus-control-macos?label=release&color=00E5FF&style=flat-square" alt="Latest Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause--Clear-8B5CF6?style=flat-square" alt="License: BSD-3-Clause-Clear" /></a>
+    <a href="#-hardware--system-compatibility"><img src="https://img.shields.io/badge/platform-macOS%2013%2B%20x86__64-0F172A?style=flat-square" alt="Platform: macOS 13+ x86_64" /></a>
+  </p>
+
+  <p>
+    <strong><a href="https://github.com/ixboss/asus-control-macos/releases/download/v0.4.0/ASUSControl-v0.4.0.zip">⬇ Download v0.4.0 (ASUSControl-v0.4.0.zip)</a></strong>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/ixboss/asus-control-macos/releases/download/v0.4.0/SHA256SUMS.txt">SHA256 Checksums</a>
+    &nbsp;·&nbsp;
+    <a href="https://ixboss.vercel.app/?project=asus-control-macos">Portfolio Case Study</a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/ixboss/asus-control-macos/releases/latest">All Releases</a>
+  </p>
+</div>
+
+> [!TIP]
+> **Quick Install (v0.4.0)**
+> 1. **Download:** Grab [ASUSControl-v0.4.0.zip](https://github.com/ixboss/asus-control-macos/releases/download/v0.4.0/ASUSControl-v0.4.0.zip) and [SHA256SUMS.txt](https://github.com/ixboss/asus-control-macos/releases/download/v0.4.0/SHA256SUMS.txt).
+> 2. **Verify:** Run `shasum -a 256 -c SHA256SUMS.txt`, unzip, and clear quarantine (`sudo xattr -cr /Applications/ASUSControl.app`).
+> 3. **Launch & Load Kext:** Open `ASUSControl.app` and install `AsusBridge.kext` per the [Installation & Setup](#-installation--setup) guide below.
 
 Native macOS control suite and hardware management daemon for **ASUS ROG & TUF Gaming Laptops** (Hackintosh / macOS x86_64).
 

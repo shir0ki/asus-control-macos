@@ -29,10 +29,19 @@ struct AsusCtlDaemonMain {
         }
     }
 
-    // MARK: - Sendable box for the C-function-pointer IOPS notification callback
+    // MARK: - Sendable boxes for event callbacks
     final class EventBox: @unchecked Sendable {
         let handler: @Sendable () -> Void
         init(handler: @escaping @Sendable () -> Void) { self.handler = handler }
+    }
+
+    final class DaemonPowerState: @unchecked Sendable {
+        var lastOnAC: Bool
+        var lastAutoSwitch: Bool
+        init(lastOnAC: Bool, lastAutoSwitch: Bool) {
+            self.lastOnAC = lastOnAC
+            self.lastAutoSwitch = lastAutoSwitch
+        }
     }
 
     static func handlePowerSourceChange(onAC: Bool) {
@@ -41,11 +50,13 @@ struct AsusCtlDaemonMain {
         log("Power source changed: \(onAC ? "AC Connected" : "On Battery")")
         if s.autoSwitchProfileOnPowerChange {
             let target = onAC ? s.acPreferredProfile : s.batteryPreferredProfile
-            do {
-                try bridge.setThermalProfile(target)
-                log("Auto-switched thermal profile to \(target.displayName)")
-            } catch {
-                log("Failed to auto-switch profile: \(error.localizedDescription)")
+            if s.thermalProfile != target {
+                do {
+                    try bridge.setThermalProfile(target)
+                    log("Auto-switched thermal profile to \(target.displayName)")
+                } catch {
+                    log("Failed to auto-switch profile: \(error.localizedDescription)")
+                }
             }
         } else if !onAC && s.thermalProfile == .turbo {
             // Safety fallback: Turbo is not supported on battery
@@ -58,13 +69,14 @@ struct AsusCtlDaemonMain {
         let args = CommandLine.arguments
         let runOnce = args.contains("--once")
 
-        log("Starting ASUS Control Daemon (asusctld v0.4.0) for FX707ZM...")
-        ensureKextLoadedIfRoot()
-
         let bridge = AsusBridgeClient()
         let inspector = IORegistryInspector()
+        let host = inspector.inspectHostIdentity()
         let brightnessCtrl = DisplayBrightnessController()
         let lightingCtrl = TufKeyboardLightingController()
+
+        log("Starting ASUS Control Daemon (asusctld v0.4.1) for \(host.boardProduct)...")
+        ensureKextLoadedIfRoot()
 
         // Restore persisted hardware state on startup
         SettingsStore.shared.applySavedSettingsToHardware()
@@ -87,17 +99,23 @@ struct AsusCtlDaemonMain {
         ) { _ in
             let s = SettingsStore.shared.load()
             guard s.restoreOnWake else { return }
-            log("System woke from sleep — restoring FX707ZM hardware settings...")
+            log("System woke from sleep — restoring \(host.boardProduct) hardware settings...")
             SettingsStore.shared.applySavedSettingsToHardware()
         }
 
         // --------------------------------------------------------------------
         // AC/Battery profile switching via IOPSNotificationCreateRunLoopSource
-        // (IOKit.ps) — instant, zero idle CPU wakeups (replaces 0.5 s polling)
+        // (IOKit.ps) — instant, deduplicated on real AC<->Battery transitions
         // --------------------------------------------------------------------
         let initialOnAC = inspector.inspectBattery().externalConnected
-        let powerBox = Unmanaged.passRetained(EventBox { [inspector] in
+        let powerState = DaemonPowerState(
+            lastOnAC: initialOnAC,
+            lastAutoSwitch: initialSettings.autoSwitchProfileOnPowerChange
+        )
+        let powerBox = Unmanaged.passRetained(EventBox { [inspector, powerState] in
             let onAC = inspector.inspectBattery().externalConnected
+            guard onAC != powerState.lastOnAC else { return }
+            powerState.lastOnAC = onAC
             handlePowerSourceChange(onAC: onAC)
         }).toOpaque()
         if let powerSource = IOPSNotificationCreateRunLoopSource({ refcon in
@@ -113,16 +131,20 @@ struct AsusCtlDaemonMain {
 
         // --------------------------------------------------------------------
         // Live IPC: DistributedNotificationCenter "org.asuscontrol.settingsChanged"
-        // (posted atomically by SettingsStore on every save/update from asusctl,
-        // ASUSControlApp, or this daemon) — refresh daemon-side cached state and
-        // mirror the settings file so all three processes agree instantly.
+        // Ignore self-posted updates and never re-apply profile on external manual
+        // switches (prevents infinite notification/WMI write loops).
         // --------------------------------------------------------------------
-        let ipcRelay = SettingsChangeRelay()
-        ipcRelay.rebind { [inspector] in
+        let ipcRelay = SettingsChangeRelay(ignoreSelf: true)
+        ipcRelay.rebind { [inspector, powerState] in
             let s = SettingsStore.shared.load()
             log("Settings changed externally (org.asuscontrol.settingsChanged): ChargeLimit=\(s.batteryChargeLimitPercent)%, Profile=\(s.thermalProfile.displayName), AutoSwitch=\(s.autoSwitchProfileOnPowerChange)")
             let onAC = inspector.inspectBattery().externalConnected
-            handlePowerSourceChange(onAC: onAC)
+            powerState.lastOnAC = onAC
+            let autoJustEnabled = !powerState.lastAutoSwitch && s.autoSwitchProfileOnPowerChange
+            powerState.lastAutoSwitch = s.autoSwitchProfileOnPowerChange
+            if autoJustEnabled || (!onAC && s.thermalProfile == .turbo) {
+                handlePowerSourceChange(onAC: onAC)
+            }
         }
         DistributedNotificationCenter.default().addObserver(
             ipcRelay,

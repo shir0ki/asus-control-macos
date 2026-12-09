@@ -11,7 +11,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var settings: ASUSControlSettings
     @Published public var displayBrightnessPercent: Double = 75.0
     @Published public var rgbColorSwiftUI: Color = Color(red: 1.0, green: 0.67, blue: 0.0)
-    @Published public var statusBannerMessage: String = "ASUS TUF Gaming F17 (FX707ZM) — Ready"
+    @Published public var statusBannerMessage: String = "华硕控制台 — 就绪"
     @Published public var statusBannerIsError: Bool = false
     @Published public var kernelLogText: String = ""
 
@@ -29,10 +29,14 @@ public final class AppViewModel: ObservableObject {
     private let bridge = AsusBridgeClient()
     private let brightnessCtrl = DisplayBrightnessController()
     private let lightingCtrl = TufKeyboardLightingController()
+    private let workerQueue = DispatchQueue(label: "org.asuscontrol.app.worker", qos: .userInitiated)
     private var refreshTimer: Timer?
-    private var lastHotkeySeq: UInt32 = 0
-    private var lastOnAC: Bool?
-    private let ipcRelay = SettingsChangeRelay()
+    private var isRefreshing = false
+    private var pendingRefresh = false
+    private var brightnessDebounceItem: DispatchWorkItem?
+    private var rgbDebounceItem: DispatchWorkItem?
+    private var ipcDebounceItem: DispatchWorkItem?
+    private let ipcRelay = SettingsChangeRelay(ignoreSelf: true)
 
     public init() {
         let initialSnap = FX707ZMCapabilityMatrix().captureSnapshot()
@@ -55,28 +59,35 @@ public final class AppViewModel: ObservableObject {
         self.editPL1Watts = Double(loadedSettings.cpuPL1SPLWatts)
         self.editPL2Watts = Double(loadedSettings.cpuPL2SPPTWatts)
         self.kernelLogText = client.readKernelLogProperty() ?? ""
-        self.lastOnAC = initialSnap.battery.externalConnected
-        self.lastHotkeySeq = self.bridgeSnapshot?.hotkeySequence ?? 0
+        self.statusBannerMessage = "\(initialSnap.host.systemProduct) — 就绪"
 
-        // Live IPC: instantly refresh the Menu Bar / Dashboard UI when asusctl
-        // or asusctld changes settings (org.asuscontrol.settingsChanged).
+        // Live IPC: coalesce external updates from asusctl / asusctld on main queue.
         ipcRelay.rebind { [weak self] in
-            Task { @MainActor in self?.refreshTelemetry() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.ipcDebounceItem?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    self?.refreshTelemetry()
+                }
+                self.ipcDebounceItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
+            }
         }
         DistributedNotificationCenter.default().addObserver(
             ipcRelay,
             selector: #selector(SettingsChangeRelay.settingsChanged(_:)),
             name: Notification.Name(SettingsStore.settingsChangedNotification),
             object: nil,
-            suspensionBehavior: .deliverImmediately
+            suspensionBehavior: .coalesce
         )
 
+        refreshTelemetry()
         startPolling()
     }
 
     public func startPolling() {
         refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshTelemetry()
             }
@@ -84,29 +95,38 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func refreshTelemetry() {
-        self.snapshot = matrix.captureSnapshot()
-        self.settings = SettingsStore.shared.load()
-        if let bSnap = try? bridge.fetchSnapshot() {
-            self.bridgeSnapshot = bSnap
-            if bSnap.hotkeySequence != lastHotkeySeq {
-                lastHotkeySeq = bSnap.hotkeySequence
-                if let newBrt = try? brightnessCtrl.handleHotkeyEvent(code: bSnap.lastHotkeyCode) {
-                    self.displayBrightnessPercent = newBrt
-                }
-            }
+        if isRefreshing {
+            pendingRefresh = true
+            return
         }
-        self.hardwareVerification = bridge.readLiveHardwareVerification()
-        if let brt = try? brightnessCtrl.getBrightnessPercent() {
-            self.displayBrightnessPercent = brt
-        }
-        self.kernelLogText = bridge.readKernelLogProperty() ?? ""
+        isRefreshing = true
 
-        let currentAC = snapshot.battery.externalConnected
-        if let prevAC = lastOnAC, prevAC != currentAC {
-            lastOnAC = currentAC
-            if settings.autoSwitchProfileOnPowerChange {
-                let target = currentAC ? settings.acPreferredProfile : settings.batteryPreferredProfile
-                setThermalProfile(target)
+        let matrix = self.matrix
+        let bridge = self.bridge
+        let brightnessCtrl = self.brightnessCtrl
+
+        workerQueue.async { [weak self] in
+            let snap = matrix.captureSnapshot()
+            let loadedSettings = SettingsStore.shared.load()
+            let bSnap = try? bridge.fetchSnapshot()
+            let hwVerify = bridge.readLiveHardwareVerification()
+            let brt = try? brightnessCtrl.getBrightnessPercent()
+            let klog = bridge.readKernelLogProperty() ?? ""
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.snapshot = snap
+                self.settings = loadedSettings
+                if let bSnap { self.bridgeSnapshot = bSnap }
+                self.hardwareVerification = hwVerify
+                if let brt { self.displayBrightnessPercent = brt }
+                self.kernelLogText = klog
+
+                self.isRefreshing = false
+                if self.pendingRefresh {
+                    self.pendingRefresh = false
+                    self.refreshTelemetry()
+                }
             }
         }
     }
@@ -116,39 +136,59 @@ public final class AppViewModel: ObservableObject {
         self.statusBannerIsError = isError
     }
 
+    private func runHardwareWrite(
+        _ work: @escaping @Sendable () throws -> String,
+        onSuccessExtra: (@MainActor @Sendable (ASUSControlSettings) -> Void)? = nil
+    ) {
+        let bridge = self.bridge
+        workerQueue.async { [weak self] in
+            do {
+                let msg = try work()
+                let loaded = SettingsStore.shared.load()
+                let bSnap = try? bridge.fetchSnapshot()
+                let hwVerify = bridge.readLiveHardwareVerification()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.settings = loaded
+                    if let bSnap { self.bridgeSnapshot = bSnap }
+                    self.hardwareVerification = hwVerify
+                    onSuccessExtra?(loaded)
+                    self.showStatus(msg)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.showStatus(error.localizedDescription, isError: true)
+                }
+            }
+        }
+    }
+
     // MARK: - Actions
 
     public func setChargeLimit(_ limit: Int) {
-        do {
+        let bridge = self.bridge
+        runHardwareWrite {
             let raw = try bridge.setChargeLimit(limit)
-            self.settings = SettingsStore.shared.load()
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            self.hardwareVerification = bridge.readLiveHardwareVerification()
-            showStatus(String(format: "Battery charge limit set to %d%% (DEVS 0x00120057 = 0x%X, EC0.SRSC)", limit, raw))
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+            return String(format: "已将电池充电上限设为 %d%%（DEVS 0x00120057 = 0x%X）", limit, raw)
         }
     }
 
     public func setThermalProfile(_ profile: ThermalProfile) {
-        do {
-            let summary = try bridge.applyFullThermalProfile(profile)
-            self.settings = SettingsStore.shared.load()
-            self.editPL1Watts = Double(settings.cpuPL1SPLWatts)
-            self.editPL2Watts = Double(settings.cpuPL2SPPTWatts)
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            self.hardwareVerification = bridge.readLiveHardwareVerification()
-            showStatus("\(profile.displayName) Profile: \(summary)")
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
-        }
+        let bridge = self.bridge
+        runHardwareWrite({
+            let _ = try bridge.applyFullThermalProfile(profile)
+            return "已切换至「\(profile.zhName)」模式"
+        }, onSuccessExtra: { [weak self] loaded in
+            self?.editPL1Watts = Double(loaded.cpuPL1SPLWatts)
+            self?.editPL2Watts = Double(loaded.cpuPL2SPPTWatts)
+        })
     }
 
     public func toggleAutoSwitchProfile(_ enabled: Bool) {
         self.settings = SettingsStore.shared.update {
             $0.autoSwitchProfileOnPowerChange = enabled
         }
-        showStatus("Automatic AC/Battery Profile Switching: \(enabled ? "Enabled" : "Disabled")")
+        showStatus("电源/电池插拔自动切换性能模式：\(enabled ? "已开启" : "已关闭")")
     }
 
     public func setACPreferredProfile(_ profile: ThermalProfile) {
@@ -168,22 +208,31 @@ public final class AppViewModel: ObservableObject {
         self.settings = SettingsStore.shared.update {
             $0.restoreOnWake = enabled
         }
+        showStatus("睡眠唤醒后自动恢复设置：\(enabled ? "已开启" : "已关闭")")
     }
 
     public func loadFirmwareFanPreset(profileIndex: Int) {
-        if let cpuCurve = try? bridge.readFanCurve(fanIndex: 0, profileIndex: profileIndex),
-           let gpuCurve = try? bridge.readFanCurve(fanIndex: 1, profileIndex: profileIndex) {
-            self.editCPUTemps = cpuCurve.temperaturesCelsius.map(Double.init)
-            self.editCPUDuties = cpuCurve.dutyPercentEstimated.map { Double(max($0, 10)) }
-            if self.editCPUDuties.count == 8 && self.editCPUDuties[7] < 40 {
-                self.editCPUDuties[7] = 45
+        let bridge = self.bridge
+        let presetName = profileIndex == 0 ? "平衡" : (profileIndex == 1 ? "静音" : "增强")
+        workerQueue.async { [weak self] in
+            guard let cpuCurve = try? bridge.readFanCurve(fanIndex: 0, profileIndex: profileIndex),
+                  let gpuCurve = try? bridge.readFanCurve(fanIndex: 1, profileIndex: profileIndex) else {
+                return
             }
-            self.editGPUTemps = gpuCurve.temperaturesCelsius.map(Double.init)
-            self.editGPUDuties = gpuCurve.dutyPercentEstimated.map { Double(max($0, 10)) }
-            if self.editGPUDuties.count == 8 && self.editGPUDuties[7] < 40 {
-                self.editGPUDuties[7] = 45
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.editCPUTemps = cpuCurve.temperaturesCelsius.map(Double.init)
+                self.editCPUDuties = cpuCurve.dutyPercentEstimated.map { Double(max($0, 10)) }
+                if self.editCPUDuties.count == 8 && self.editCPUDuties[7] < 40 {
+                    self.editCPUDuties[7] = 45
+                }
+                self.editGPUTemps = gpuCurve.temperaturesCelsius.map(Double.init)
+                self.editGPUDuties = gpuCurve.dutyPercentEstimated.map { Double(max($0, 10)) }
+                if self.editGPUDuties.count == 8 && self.editGPUDuties[7] < 40 {
+                    self.editGPUDuties[7] = 45
+                }
+                self.showStatus("已载入固件「\(presetName)」8 段风扇曲线到编辑器")
             }
-            showStatus("Loaded \(cpuCurve.profileName) 8-point firmware curve into editor.")
         }
     }
 
@@ -192,71 +241,85 @@ public final class AppViewModel: ObservableObject {
         let cpuD = editCPUDuties.map { UInt8(clamping: Int($0.rounded())) }
         let gpuT = editGPUTemps.map { UInt8(clamping: Int($0.rounded())) }
         let gpuD = editGPUDuties.map { UInt8(clamping: Int($0.rounded())) }
-        do {
+        let bridge = self.bridge
+        runHardwareWrite {
             try bridge.writeCustomFanCurve(fanIndex: 0, temperatures: cpuT, dutiesPercent: cpuD)
             try bridge.writeCustomFanCurve(fanIndex: 1, temperatures: gpuT, dutiesPercent: gpuD)
-            self.settings = SettingsStore.shared.load()
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            showStatus("Applied custom 8-point CPU & GPU fan curves (0x00110024 / 0x00110025).")
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+            return "已将自定义 8 段 CPU/GPU 风扇曲线写入 EC（0x00110024 / 0x00110025）"
         }
     }
 
     public func resetFanCurvesToAuto() {
-        do {
+        let bridge = self.bridge
+        runHardwareWrite {
             try bridge.resetFanCurveToAuto(fanIndex: 0)
             try bridge.resetFanCurveToAuto(fanIndex: 1)
-            self.settings = SettingsStore.shared.load()
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            showStatus("Reset CPU & GPU fans to automatic firmware curve (EC0.FMAE = 0).")
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+            return "已恢复 CPU/GPU 风扇为固件自动曲线（EC0.FMAE = 0）"
         }
     }
 
     public func applyCPUPowerLimits() {
         let pl1 = Int(editPL1Watts.rounded())
         let pl2 = Int(editPL2Watts.rounded())
-        do {
+        let bridge = self.bridge
+        runHardwareWrite {
             try bridge.setCPUPowerLimits(pl1SPLWatts: pl1, pl2SPPTWatts: pl2)
-            self.settings = SettingsStore.shared.load()
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            showStatus("Applied CPU Power Limits: PL1 (SPL) = \(pl1) W, PL2 (SPPT) = \(pl2) W")
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+            return "已应用 CPU 功耗上限：PL1 (长时) = \(pl1) W，PL2 (短时) = \(pl2) W"
         }
     }
 
     public func resetCPUPowerLimits() {
-        self.settings = SettingsStore.shared.update {
-            $0.customPPTEnabled = false
-            $0.cpuPL1SPLWatts = 45
-            $0.cpuPL2SPPTWatts = 65
-        }
+        let bridge = self.bridge
+        let currentProfile = settings.thermalProfile
         self.editPL1Watts = 45
         self.editPL2Watts = 65
-        _ = try? bridge.setThermalProfile(settings.thermalProfile)
-        showStatus("Reset CPU Power Limits to profile default (\(settings.thermalProfile.displayName)).")
+        runHardwareWrite {
+            SettingsStore.shared.update {
+                $0.customPPTEnabled = false
+                $0.cpuPL1SPLWatts = 45
+                $0.cpuPL2SPPTWatts = 65
+            }
+            _ = try? bridge.setThermalProfile(currentProfile)
+            return "已恢复当前模式（\(currentProfile.zhName)）默认功耗限制"
+        }
     }
 
     public func setDisplayBrightness(_ pct: Double) {
         self.displayBrightnessPercent = pct
-        do {
-            let actual = try brightnessCtrl.setBrightnessPercent(pct)
-            self.displayBrightnessPercent = actual
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+        brightnessDebounceItem?.cancel()
+        let brightnessCtrl = self.brightnessCtrl
+        let item = DispatchWorkItem { [weak self] in
+            self?.workerQueue.async {
+                do {
+                    let actual = try brightnessCtrl.setBrightnessPercent(pct)
+                    DispatchQueue.main.async {
+                        self?.displayBrightnessPercent = actual
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self?.showStatus(error.localizedDescription, isError: true)
+                    }
+                }
+            }
         }
+        brightnessDebounceItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
     }
 
     public func stepDisplayBrightness(up: Bool) {
-        do {
-            let actual = up ? try brightnessCtrl.stepUp() : try brightnessCtrl.stepDown()
-            self.displayBrightnessPercent = actual
-            showStatus(String(format: "Internal Panel LGD066C Brightness: %.1f%%", actual))
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
+        let brightnessCtrl = self.brightnessCtrl
+        workerQueue.async { [weak self] in
+            do {
+                let actual = up ? try brightnessCtrl.stepUp() : try brightnessCtrl.stepDown()
+                DispatchQueue.main.async { [weak self] in
+                    self?.displayBrightnessPercent = actual
+                    self?.showStatus(String(format: "内屏亮度：%.1f%%", actual))
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.showStatus(error.localizedDescription, isError: true)
+                }
+            }
         }
     }
 
@@ -268,8 +331,9 @@ public final class AppViewModel: ObservableObject {
         speed: TufRGBSpeed? = nil,
         brightness: KeyboardBrightnessLevel? = nil
     ) {
-        do {
-            let resultMsg = try lightingCtrl.applyLighting(
+        let lightingCtrl = self.lightingCtrl
+        runHardwareWrite({
+            let _ = try lightingCtrl.applyLighting(
                 mode: mode,
                 red: red,
                 green: green,
@@ -277,29 +341,37 @@ public final class AppViewModel: ObservableObject {
                 speed: speed,
                 brightness: brightness
             )
-            self.settings = SettingsStore.shared.load()
-            self.bridgeSnapshot = try? bridge.fetchSnapshot()
-            self.hardwareVerification = bridge.readLiveHardwareVerification()
-            self.rgbColorSwiftUI = Color(
-                red: Double(settings.rgbRed) / 255.0,
-                green: Double(settings.rgbGreen) / 255.0,
-                blue: Double(settings.rgbBlue) / 255.0
+            let s = SettingsStore.shared.load()
+            let hex = TufKeyboardLightingController.formatHexColor(red: s.rgbRed, green: s.rgbGreen, blue: s.rgbBlue)
+            return "已应用键盘灯效：\(s.rgbMode.zhName)（\(hex)，\(s.rgbSpeed.zhName)）• 背光：\(s.keyboardBrightness.zhName)"
+        }, onSuccessExtra: { [weak self] loaded in
+            self?.rgbColorSwiftUI = Color(
+                red: Double(loaded.rgbRed) / 255.0,
+                green: Double(loaded.rgbGreen) / 255.0,
+                blue: Double(loaded.rgbBlue) / 255.0
             )
-            showStatus(resultMsg)
-        } catch {
-            showStatus(error.localizedDescription, isError: true)
-        }
+        })
     }
 
     public func updateRGBFromColorPicker(_ newColor: Color) {
-        if let cgColor = newColor.cgColor,
-           let converted = cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
-           let comps = converted.components, comps.count >= 3 {
-            let r = UInt8(clamping: Int((comps[0] * 255.0).rounded()))
-            let g = UInt8(clamping: Int((comps[1] * 255.0).rounded()))
-            let b = UInt8(clamping: Int((comps[2] * 255.0).rounded()))
-            applyRGBSettings(red: r, green: g, blue: b)
+        self.rgbColorSwiftUI = newColor
+        guard let cgColor = newColor.cgColor,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let converted = cgColor.converted(to: space, intent: .defaultIntent, options: nil),
+              let comps = converted.components, comps.count >= 3 else {
+            return
         }
+        let r = UInt8(clamping: Int((comps[0] * 255.0).rounded()))
+        let g = UInt8(clamping: Int((comps[1] * 255.0).rounded()))
+        let b = UInt8(clamping: Int((comps[2] * 255.0).rounded()))
+
+        // Debounce ColorPicker drags so continuous dragging doesn't flood ACPI WMI
+        rgbDebounceItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.applyRGBSettings(red: r, green: g, blue: b)
+        }
+        rgbDebounceItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
     }
 
     public func stageKextV3UpdateInTerminal() {
@@ -307,6 +379,6 @@ public final class AppViewModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(defaultCmd, forType: .string)
-        showStatus("Copied kext staging command to clipboard.")
+        showStatus("已复制驱动更新命令到剪贴板")
     }
 }

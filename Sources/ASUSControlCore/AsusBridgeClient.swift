@@ -175,24 +175,54 @@ public struct AsusBridgeClient: Sendable {
         return nil
     }
 
-    /// Opens a user-client connection, executes `body`, and closes the connection.
-    private func withConnection<T>(_ body: (io_connect_t) throws -> T) throws -> T {
-        let matching = IOServiceMatching(Self.serviceName)
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
-        guard service != IO_OBJECT_NULL else {
-            throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotFound),
-                          userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext service is not loaded in IORegistry."])
-        }
-        defer { IOObjectRelease(service) }
+    /// Reuses a serialized `io_connect_t` user-client handle in-process so repeated
+    /// polling doesn't recreate kernel user-clients on every call and the kext's
+    /// per-client rate limiter remains effective.
+    private final class ConnectionCache: @unchecked Sendable {
+        static let shared = ConnectionCache()
+        private let lock = NSLock()
+        private var connect: io_connect_t = 0
 
-        var connect: io_connect_t = 0
-        let kr = IOServiceOpen(service, mach_task_self_, 0, &connect)
-        guard kr == KERN_SUCCESS, connect != IO_OBJECT_NULL else {
-            throw NSError(domain: "AsusBridgeClient", code: Int(kr),
-                          userInfo: [NSLocalizedDescriptionKey: String(format: "IOServiceOpen failed with 0x%08X", kr)])
+        func withConnection<T>(_ body: (io_connect_t) throws -> T) throws -> T {
+            lock.lock()
+            defer { lock.unlock() }
+
+            if connect == IO_OBJECT_NULL {
+                let matching = IOServiceMatching(AsusBridgeClient.serviceName)
+                let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+                guard service != IO_OBJECT_NULL else {
+                    throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotFound),
+                                  userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext service is not loaded in IORegistry."])
+                }
+                defer { IOObjectRelease(service) }
+
+                var newConnect: io_connect_t = 0
+                let kr = IOServiceOpen(service, mach_task_self_, 0, &newConnect)
+                guard kr == KERN_SUCCESS, newConnect != IO_OBJECT_NULL else {
+                    throw NSError(domain: "AsusBridgeClient", code: Int(kr),
+                                  userInfo: [NSLocalizedDescriptionKey: String(format: "IOServiceOpen failed with 0x%08X", kr)])
+                }
+                connect = newConnect
+            }
+
+            do {
+                return try body(connect)
+            } catch {
+                // Reset stale user-client handle (e.g. across sleep/wake) on connection errors
+                let nsErr = error as NSError
+                if nsErr.domain == "AsusBridgeClient",
+                   nsErr.code == Int(kIOReturnNotAttached) || nsErr.code == Int(kIOReturnNoDevice) || nsErr.code == 0x10000003 {
+                    IOServiceClose(connect)
+                    connect = 0
+                }
+                throw error
+            }
         }
-        defer { IOServiceClose(connect) }
-        return try body(connect)
+    }
+
+    /// Opens or reuses the serialized user-client connection and executes `body`.
+    private func withConnection<T>(_ body: (io_connect_t) throws -> T) throws -> T {
+        try ConnectionCache.shared.withConnection(body)
     }
 
     /// Queries the live snapshot from `AsusBridge.kext` (or staged FX707ZM hardware state + live IORegistry telemetry).
@@ -508,7 +538,7 @@ public struct AsusBridgeClient: Sendable {
         let onAC = IORegistryInspector().inspectBattery().externalConnected
         if profile == .turbo && !onAC {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotPermitted),
-                          userInfo: [NSLocalizedDescriptionKey: "Turbo profile requires AC power on FX707ZM."])
+                          userInfo: [NSLocalizedDescriptionKey: "Turbo profile requires AC power on ASUS TUF/ROG laptops."])
         }
 
         var res: UInt32 = 1
@@ -529,7 +559,7 @@ public struct AsusBridgeClient: Sendable {
                 }
                 guard kr == KERN_SUCCESS else {
                     let reason = (kr == kIOReturnNotPermitted && profile == .turbo)
-                        ? "Turbo profile requires AC power on FX707ZM."
+                        ? "Turbo profile requires AC power on ASUS TUF/ROG laptops."
                         : String(format: "setThermalProfile(%@) failed with 0x%08X", profile.displayName, kr)
                     throw NSError(domain: "AsusBridgeClient", code: Int(kr),
                                   userInfo: [NSLocalizedDescriptionKey: reason])

@@ -11,7 +11,7 @@ struct ASUSControlApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("ASUS Control — TUF Gaming F17 (FX707ZM)", id: "dashboard") {
+        WindowGroup("华硕控制台", id: "dashboard") {
             DashboardView(viewModel: viewModel)
                 .preferredColorScheme(.dark)
         }

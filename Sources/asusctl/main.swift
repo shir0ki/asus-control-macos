@@ -135,8 +135,9 @@ struct AsusCtlMain {
             return
         }
 
+        let host = inspector.inspectHostIdentity()
         print("================================================================================")
-        print(" ASUS Control for macOS — Live System Status (ASUS TUF Gaming F17 FX707ZM)")
+        print(" ASUS Control for macOS — Live System Status (\(host.systemProduct))")
         print("================================================================================")
         print("  Bridge Status    : \(bridge.isKextLoaded() ? "Live In-Kernel (ABI v\(snap.abiVersion))" : "Staged in AuxKC + Active State Store (ABI v\(snap.abiVersion))")")
         print("  Power Source     : \(bat.externalConnected ? "AC Power Connected" : "Battery Power") (\(bat.isCharging ? "Charging" : (bat.fullyCharged ? "Fully Charged" : "Discharging")))")
@@ -144,8 +145,13 @@ struct AsusCtlMain {
         print("  Thermal Profile  : \(settings.thermalProfile.displayName) (WMI Code \(settings.thermalProfile.wmiCode)) | Auto AC/Bat Switch: \(settings.autoSwitchProfileOnPowerChange ? "ON" : "OFF")")
         print("  CPU Telemetry    : \(snap.cpuTempCelsius) °C | PL1 (SPL): \(settings.cpuPL1SPLWatts) W | PL2 (SPPT): \(settings.cpuPL2SPPTWatts) W (Custom PPT: \(settings.customPPTEnabled ? "ACTIVE" : "Profile Default"))")
         print("  Cooling Fans     : CPU Fan = \(snap.cpuFanRPM) RPM | GPU Fan = \(snap.gpuFanRPM) RPM | Custom Curve: \(settings.customFanCurveEnabled ? "ACTIVE" : "Firmware Auto")")
-        print("  GPU / MUX Mode   : \(snap.muxStateRawDSTS == 0x10000 ? "Ultimate (Direct RTX 3060 -> LGD066C 300Hz)" : "Standard")")
-        print("  Display Panel    : LGD066C Brightness = \(String(format: "%.1f%%", brtPct)) (NVRMBacklightHandler)")
+        let gpus = inspector.inspectGPUs()
+        let primaryGPU = gpus.first(where: { $0.isDrivingInternalDisplay })
+            ?? gpus.first(where: { $0.vendorID == 0x10DE })
+        let primaryGPUName: String = primaryGPU?.name ?? "dGPU"
+        let brtInfo = inspector.inspectBrightness()
+        print("  GPU / MUX Mode   : \(snap.muxStateRawDSTS == 0x10000 ? "Ultimate (Direct \(primaryGPUName) -> \(brtInfo.internalPanelName))" : "Standard")")
+        print("  Display Panel    : \(brtInfo.internalPanelName) Brightness = \(String(format: "%.1f%%", brtPct)) (\(brtInfo.backlightDriverClass))")
         print("  TUF Keyboard RGB : Mode = \(settings.rgbMode.displayName) | Color = \(hexColor) | Speed = \(settings.rgbSpeed.displayName) | Backlight = \(settings.keyboardBrightness.displayName)")
         print("================================================================================")
     }

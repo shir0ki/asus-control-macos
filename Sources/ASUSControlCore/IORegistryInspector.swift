@@ -60,11 +60,11 @@ public struct IORegistryInspector: Sendable {
             }
         }
 
-        // Read NullMoth system-profile.json if available for exact board/BIOS identity
+        // Read NullMoth system-profile.json if available for hardware identity
         var boardManufacturer = "ASUSTeK COMPUTER INC."
-        var boardProduct = "FX707ZM"
-        var systemProduct = "ASUS TUF Gaming F17 FX707ZM_FX707ZM"
-        var biosVersion = "FX707ZM.316"
+        var boardProduct = "ASUS-TUF-ROG"
+        var systemProduct = "ASUS Gaming Laptop"
+        var biosVersion = "ATKD/WMI"
 
         let profilePath = "/Library/NullMoth/system-profile.json"
         if let data = try? Data(contentsOf: URL(fileURLWithPath: profilePath)),
@@ -74,6 +74,20 @@ public struct IORegistryInspector: Sendable {
                 boardProduct = (board["product"] as? String) ?? boardProduct
                 systemProduct = (board["systemProduct"] as? String) ?? systemProduct
                 biosVersion = (board["biosVersion"] as? String) ?? biosVersion
+            } else {
+                let cpuStr = (json["cpu"] as? String) ?? (Self.sysctlString("machdep.cpu.brand_string") ?? "")
+                let gpuID = ((json["gpu_id"] as? String) ?? "").uppercased()
+                if cpuStr.contains("12700H") || gpuID == "2520" {
+                    boardProduct = "FX707ZM"
+                    systemProduct = "ASUS TUF Gaming F17 FX707ZM"
+                    biosVersion = "FX707ZM.316"
+                } else if cpuStr.contains("8845H") || gpuID == "28E0" {
+                    boardProduct = "FA507UV"
+                    systemProduct = "ASUS TUF Gaming A15 FA507"
+                    biosVersion = "TUF-A15-ATKD"
+                } else if !cpuStr.isEmpty {
+                    systemProduct = "ASUS Laptop (\(cpuStr))"
+                }
             }
             if let smbios = json["smbios"] as? String {
                 smbiosModel = smbios
@@ -151,7 +165,12 @@ public struct IORegistryInspector: Sendable {
         enabledNodes.sort()
         disabledNodes.sort()
 
-        let explanation = "Hardware has 14 physical cores / 20 threads (6 HT P-cores + 8 non-HT E-cores in MADT apic.aml). Because XNU requires homogeneous threads-per-core across the package, ProcessorId 12..19 (8 E-cores, APIC IDs 48..62) are marked LocalApicId=255 Disabled in the in-memory APIC table, leaving the 6 Hyper-Threaded P-cores (12 threads, LocalApicId 0,1,8,9,16,17,24,25,32,33,40,41) active under XCPM."
+        let explanation: String
+        if brand.contains("12700H") {
+            explanation = "Hardware has 14 physical cores / 20 threads (6 HT P-cores + 8 non-HT E-cores in MADT apic.aml). Because XNU requires homogeneous threads-per-core across the package, ProcessorId 12..19 (8 E-cores, APIC IDs 48..62) are marked LocalApicId=255 Disabled in the in-memory APIC table, leaving the 6 Hyper-Threaded P-cores (12 threads) active under XCPM."
+        } else {
+            explanation = "\(brand): \(physCores) physical cores / \(logThreads) logical threads active under XNU (\(enabledNodes.count) enabled ACPI CPU nodes)."
+        }
 
         return CPUTopologyReport(
             brandString: brand,
@@ -190,12 +209,18 @@ public struct IORegistryInspector: Sendable {
             let vendorID = vendorData.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }
             let deviceID = deviceData.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }
 
-            // Filter to display class or known GPUs (Intel 0x8086:0x4626, NVIDIA 0x10DE:0x2520)
-            let isIntelGPU = (vendorID == 0x8086 && deviceID == 0x4626)
-            let isNvidiaGPU = (vendorID == 0x10DE && deviceID == 0x2520)
-            guard isIntelGPU || isNvidiaGPU else { continue }
+            // Match PCI Display class (base class 0x03 in byte 2 of class-code)
+            let isDisplayClass: Bool = {
+                guard let classData = props["class-code"] as? Data, classData.count >= 3 else { return false }
+                return classData[2] == 0x03
+            }()
+            let isKnownGPU = (vendorID == 0x10DE || vendorID == 0x8086 || vendorID == 0x1002)
+            guard isDisplayClass && isKnownGPU else { continue }
 
             let acpiPath = (props["acpi-path"] as? String) ?? "Unknown"
+            let pciPath = (props["pcidebug"] as? String) ?? "Unknown"
+            let modelStr = (props["model"] as? Data).flatMap { String(data: $0.prefix(while: { $0 != 0 }), encoding: .utf8) }
+                ?? (props["model"] as? String)
             var nameBuf = [CChar](repeating: 0, count: 128)
             IORegistryEntryGetName(dev, &nameBuf)
             let nodeName = Self.decodeCString(nameBuf)
@@ -213,24 +238,38 @@ public struct IORegistryInspector: Sendable {
                     IORegistryEntryGetName(child, &childNameBuf)
                     let cName = Self.decodeCString(childNameBuf)
                     if cName == "NVRM" {
-                        driverName = "NVRM + NVRMFB (NullMoth 2.7.2)"
+                        driverName = "NVRM + NVRMFB (NullMoth)"
                         isDrivingInternal = true
-                        notes = "Drives internal eDP panel LGD066C (display 0x400) on head 0 with NVRMBacklightHandler via ACPI NBCI _DSM."
+                        notes = "Drives active display pipeline via NVRM + NVRMBacklightHandler."
                     } else if cName.contains("AppleIntelFramebufferController") {
                         let wxeReady = (props["WhateverXeBacklightProfileReady"] as? Bool) ?? false
-                        driverName = "WhateverXe (ADL-P load-only)"
+                        driverName = "WhateverXe (load-only)"
                         isDrivingInternal = false
-                        notes = "WhateverXeBacklightProfileReady=\(wxeReady); native FB/accelerator probes rejected by nmxintel=1 (no active framebuffer)."
+                        notes = "WhateverXeBacklightProfileReady=\(wxeReady)."
                     }
                 }
             }
 
+            let displayName: String = {
+                if let modelStr, !modelStr.isEmpty {
+                    return "\(modelStr) (\(nodeName))"
+                }
+                switch (vendorID, deviceID) {
+                case (0x10DE, 0x28E0): return "NVIDIA GeForce RTX 4060 Laptop GPU (\(nodeName))"
+                case (0x10DE, 0x2520): return "NVIDIA GeForce RTX 3060 Laptop GPU (\(nodeName))"
+                case (0x10DE, _):      return String(format: "NVIDIA GPU 0x%04X (\(nodeName))", deviceID)
+                case (0x8086, _):      return String(format: "Intel Integrated Graphics 0x%04X (\(nodeName))", deviceID)
+                case (0x1002, _):      return String(format: "AMD Radeon Integrated Graphics 0x%04X (\(nodeName))", deviceID)
+                default:               return String(format: "GPU 0x%04X:0x%04X (\(nodeName))", vendorID, deviceID)
+                }
+            }()
+
             reports.append(GPUDeviceReport(
-                name: isNvidiaGPU ? "NVIDIA GeForce RTX 3060 Laptop GPU (\(nodeName))" : "Intel UHD Graphics Alder Lake-P (\(nodeName))",
+                name: displayName,
                 vendorID: UInt32(vendorID),
                 deviceID: UInt32(deviceID),
                 acpiPath: acpiPath,
-                pciPath: isNvidiaGPU ? "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)" : "PciRoot(0x0)/Pci(0x2,0x0)",
+                pciPath: pciPath,
                 isDrivingInternalDisplay: isDrivingInternal,
                 driverName: driverName,
                 notes: notes
@@ -281,13 +320,14 @@ public struct IORegistryInspector: Sendable {
         // Query DisplayServices dynamically (read-only)
         let dsResult = Self.queryDisplayServicesReadOnly()
 
-        let summary = "Internal panel LGD066C (0x\(String(format: "%04X", displayVendorID)):0x\(String(format: "%04X", displayProductID))) is routed to PEGP@0 (RTX 3060) -> NVRMDisplay@0 -> NVRMBacklightHandler + AppleBacklightDisplay. NVRM evaluates NBCI _DSM (0x0, 0x10, 0x14) from ssdt14.aml and sends RM control 0x730292 on brightness updates. IGPU@2 is in ADL-P load-only mode with no framebuffer; PNLF/AppleIntelPanelA is inert."
+        let panelLabel = (displayVendorID == 0x30E4 && displayProductID == 0x066C) ? "LGD066C (1920x1080 eDP 300Hz)" : "Internal eDP Panel"
+        let summary = "Internal panel \(panelLabel) (0x\(String(format: "%04X", displayVendorID)):0x\(String(format: "%04X", displayProductID))) managed via NVRMBacklightHandler + AppleBacklightDisplay."
 
         return BrightnessReport(
-            internalPanelName: (displayVendorID == 0x30E4 && displayProductID == 0x066C) ? "LGD066C (1920x1080 eDP 300Hz)" : "Internal eDP Panel",
+            internalPanelName: panelLabel,
             displayVendorID: displayVendorID,
             displayProductID: displayProductID,
-            connectedGPUPath: "IOACPIPlane:/_SB/PC00@0/PEG1@10000/PEGP@0",
+            connectedGPUPath: "IOService:/AppleACPIPlatformExpert",
             backlightDriverClass: "NVRMBacklightHandler",
             displayServicesAvailable: dsResult.available,
             displayServicesCanChange: dsResult.canChange,

@@ -18,10 +18,11 @@ public struct MenuBarView: View {
                     .font(.title2)
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("ASUS TUF Gaming F17")
+                    Text(viewModel.snapshot.host.systemProduct)
                         .font(.headline)
                         .foregroundStyle(.primary)
-                    Text("FX707ZM • BIOS \(viewModel.snapshot.host.biosVersion)")
+                        .lineLimit(1)
+                    Text("\(viewModel.snapshot.host.boardProduct) • \(viewModel.snapshot.host.biosVersion)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -30,7 +31,7 @@ public struct MenuBarView: View {
                     Circle()
                         .fill(viewModel.snapshot.battery.externalConnected ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
-                    Text(viewModel.snapshot.battery.externalConnected ? "AC Power" : "Battery")
+                    Text(viewModel.snapshot.battery.externalConnected ? "外接电源" : "电池供电")
                         .font(.caption.bold())
                         .foregroundStyle(viewModel.snapshot.battery.externalConnected ? Color.green : Color.orange)
                 }
@@ -47,23 +48,23 @@ public struct MenuBarView: View {
             HStack(spacing: 8) {
                 telemetryCard(
                     icon: "thermometer.high",
-                    title: "CPU Temp",
+                    title: "CPU 温度",
                     value: "\(viewModel.hardwareVerification.cpuTempCelsius)°C",
                     sub: "PL1: \(viewModel.hardwareVerification.verifiedPL1Watts)W",
                     color: viewModel.hardwareVerification.cpuTempCelsius >= 80 ? .red : .orange
                 )
                 telemetryCard(
                     icon: "fanblades.fill",
-                    title: "Fans (RPM)",
+                    title: "风扇转速",
                     value: "\(viewModel.hardwareVerification.cpuFanRPM)",
                     sub: "GPU: \(viewModel.hardwareVerification.gpuFanRPM)",
                     color: .cyan
                 )
                 telemetryCard(
                     icon: "battery.100.bolt",
-                    title: "Battery",
+                    title: "电池电量",
                     value: String(format: "%.0f%%", viewModel.snapshot.battery.chargePercent),
-                    sub: "Limit: \(viewModel.hardwareVerification.verifiedChargeLimit)%",
+                    sub: "上限: \(viewModel.hardwareVerification.verifiedChargeLimit)%",
                     color: .green
                 )
             }
@@ -71,11 +72,11 @@ public struct MenuBarView: View {
             // Thermal Profile Selector
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text("Thermal Profile")
+                    Text("性能与温控模式")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("WMI: \(viewModel.hardwareVerification.verifiedProfile.displayName)")
+                    Text("当前生效: \(viewModel.hardwareVerification.verifiedProfile.zhShortName)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.orange)
                 }
@@ -91,7 +92,7 @@ public struct MenuBarView: View {
                                     Image(systemName: "checkmark")
                                         .font(.caption2.bold())
                                 }
-                                Text(profile == .balanced ? "Balanced" : profile.displayName)
+                                Text(profile.zhShortName)
                                     .font(.caption.bold())
                             }
                             .frame(maxWidth: .infinity)
@@ -113,11 +114,11 @@ public struct MenuBarView: View {
             // Battery Charge Limit Selector
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text("Battery Charge Limit")
+                    Text("电池充电上限")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("Active: \(viewModel.hardwareVerification.verifiedChargeLimit)%")
+                    Text("当前上限: \(viewModel.hardwareVerification.verifiedChargeLimit)%")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.green)
                 }
@@ -156,7 +157,7 @@ public struct MenuBarView: View {
                     Image(systemName: "sun.max.fill")
                         .foregroundStyle(.yellow)
                         .font(.caption)
-                    Text("Display Brightness")
+                    Text("屏幕亮度")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -206,11 +207,11 @@ public struct MenuBarView: View {
                     Image(systemName: "keyboard")
                         .foregroundStyle(.orange)
                         .font(.caption)
-                    Text("Keyboard Backlight & RGB")
+                    Text("键盘背光与灯效")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(viewModel.settings.rgbMode.displayName)
+                    Text(viewModel.settings.rgbMode.zhName)
                         .font(.caption2.bold())
                         .foregroundStyle(.orange)
                 }
@@ -222,7 +223,7 @@ public struct MenuBarView: View {
                         Button {
                             viewModel.applyRGBSettings(brightness: lvl)
                         } label: {
-                            Text(lvl == .off ? "Off" : "Level \(lvl.rawValue)")
+                            Text(lvl == .off ? "关闭" : "\(lvl.rawValue) 档")
                                 .font(.caption2.bold())
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
@@ -249,7 +250,7 @@ public struct MenuBarView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "gauge.with.dots.needle.67percent")
-                        Text("Open Full Dashboard")
+                        Text("打开完整控制台")
                     }
                     .font(.caption.bold())
                     .frame(maxWidth: .infinity)
@@ -263,7 +264,7 @@ public struct MenuBarView: View {
                 Button {
                     NSApplication.shared.terminate(nil)
                 } label: {
-                    Text("Quit")
+                    Text("退出")
                         .font(.caption.bold())
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)

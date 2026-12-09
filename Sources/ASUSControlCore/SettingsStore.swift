@@ -79,14 +79,29 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
 /// handlers must be thread-safe (`SettingsStore` / `AsusBridgeClient` are).
 public final class SettingsChangeRelay: NSObject {
     private var onChange: () -> Void = {}
+    private let ignoreSelf: Bool
+    private let currentPID: Int32 = ProcessInfo.processInfo.processIdentifier
 
-    public override init() {}
+    public init(ignoreSelf: Bool = false) {
+        self.ignoreSelf = ignoreSelf
+        super.init()
+    }
 
     public func rebind(_ handler: @escaping () -> Void) {
         onChange = handler
     }
 
     @objc public func settingsChanged(_ note: Notification) {
+        if ignoreSelf,
+           let senderPID = note.userInfo?["senderPID"] as? Int32,
+           senderPID == currentPID {
+            return
+        }
+        if ignoreSelf,
+           let senderPIDNum = note.userInfo?["senderPID"] as? NSNumber,
+           senderPIDNum.int32Value == currentPID {
+            return
+        }
         onChange()
     }
 }
@@ -130,16 +145,20 @@ public final class SettingsStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let encoded = try? encoder.encode(settings)
-        try? encoded?.write(to: configFileURL, options: .atomic)
+        let existingData = try? Data(contentsOf: configFileURL)
+        let didChange = (encoded != nil) && (encoded != existingData)
+        if didChange {
+            try? encoded?.write(to: configFileURL, options: .atomic)
+        }
         lock.unlock()
 
-        // Live IPC: notify CLI / app / daemon that settings changed (only for real user-facing stores)
-        guard encoded != nil, isUserFacingStore else { return }
+        // Live IPC: notify CLI / app / daemon only when persisted bytes actually changed.
+        guard didChange, isUserFacingStore else { return }
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name(Self.settingsChangedNotification),
             object: nil,
-            userInfo: nil,
-            deliverImmediately: true
+            userInfo: ["senderPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier)],
+            deliverImmediately: false
         )
     }
 

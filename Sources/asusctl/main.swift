@@ -9,6 +9,7 @@ struct AsusCtlMain {
 
         USAGE:
           asusctl status [--json]
+          asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>>
           asusctl battery limit <60..100>
           asusctl profile <silent|balanced|performance|turbo>
           asusctl profile auto <on|off> [--ac <profile>] [--battery <profile>]
@@ -102,7 +103,22 @@ struct AsusCtlMain {
                 let rgbMode: String
                 let rgbColorHex: String
                 let rgbSpeed: String
+                let smartModeEnabled: Bool
+                let smartActiveTier: String
+                let smartReason: String
+                let smartPrivilegeAuthorized: Bool
+                let gpuBoostEnabled: Bool?
+                let displayRefreshHz: Int?
+                let lowPowerModeEnabled: Bool?
             }
+            let smartState = SmartStateStore.shared.load()
+            let boostLive = NullMothBoostController().readState()
+            let refreshHzLive = DisplayRefreshController().currentRefreshRateHz()
+            let lpmLive = MacOSLowPowerController().isLowPowerModeEnabled()
+            let privOK = NullMothBoostController().hasPasswordlessPrivilege()
+            let liveProf = ThermalProfile(wmiCode: snap.currentThermalProfile) ?? settings.thermalProfile
+            let livePL1 = snap.currentPL1Watts > 0 ? Int(snap.currentPL1Watts) : settings.cpuPL1SPLWatts
+            let livePL2 = snap.currentPL2Watts > 0 ? Int(snap.currentPL2Watts) : settings.cpuPL2SPPTWatts
             let payload = StatusPayload(
                 kextLiveInKernel: bridge.isKextLoaded(),
                 kextStagedInAuxKC: bridge.isKextStagedForBoot(),
@@ -115,18 +131,25 @@ struct AsusCtlMain {
                 batteryChargeLimitPercent: settings.batteryChargeLimitPercent,
                 batteryHealthPercent: Int(bat.healthPercent.rounded()),
                 batteryPowerWatts: bat.powerWatts,
-                thermalProfile: settings.thermalProfile.displayName,
+                thermalProfile: liveProf.displayName,
                 autoSwitchProfilesOnPowerChange: settings.autoSwitchProfileOnPowerChange,
                 customFanCurveEnabled: settings.customFanCurveEnabled,
-                customPPTEnabled: settings.customPPTEnabled,
-                cpuPL1SPLWatts: settings.cpuPL1SPLWatts,
-                cpuPL2SPPTWatts: settings.cpuPL2SPPTWatts,
+                customPPTEnabled: settings.customPPTEnabled || settings.smartModeEnabled,
+                cpuPL1SPLWatts: livePL1,
+                cpuPL2SPPTWatts: livePL2,
                 muxMode: snap.muxStateRawDSTS == 0x10000 ? "Ultimate (Direct RTX 3060 dGPU)" : "Standard (Optimus)",
                 displayBrightnessPercent: brtPct,
                 keyboardBrightness: settings.keyboardBrightness.displayName,
                 rgbMode: settings.rgbMode.displayName,
                 rgbColorHex: hexColor,
-                rgbSpeed: settings.rgbSpeed.displayName
+                rgbSpeed: settings.rgbSpeed.displayName,
+                smartModeEnabled: settings.smartModeEnabled,
+                smartActiveTier: smartState.activeTier.rawValue,
+                smartReason: smartState.reason,
+                smartPrivilegeAuthorized: privOK,
+                gpuBoostEnabled: boostLive.enabled,
+                displayRefreshHz: refreshHzLive,
+                lowPowerModeEnabled: lpmLive
             )
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -142,8 +165,11 @@ struct AsusCtlMain {
         print("  Bridge Status    : \(bridge.isKextLoaded() ? "Live In-Kernel (ABI v\(snap.abiVersion))" : "Staged in AuxKC + Active State Store (ABI v\(snap.abiVersion))")")
         print("  Power Source     : \(bat.externalConnected ? "AC Power Connected" : "Battery Power") (\(bat.isCharging ? "Charging" : (bat.fullyCharged ? "Fully Charged" : "Discharging")))")
         print("  Battery Telemetry: \(bat.chargePercent)% | Charge Limit: \(settings.batteryChargeLimitPercent)% | Health: \(bat.healthPercent)% | Power: \(String(format: "%.1f", bat.powerWatts)) W")
-        print("  Thermal Profile  : \(settings.thermalProfile.displayName) (WMI Code \(settings.thermalProfile.wmiCode)) | Auto AC/Bat Switch: \(settings.autoSwitchProfileOnPowerChange ? "ON" : "OFF")")
-        print("  CPU Telemetry    : \(snap.cpuTempCelsius) °C | PL1 (SPL): \(settings.cpuPL1SPLWatts) W | PL2 (SPPT): \(settings.cpuPL2SPPTWatts) W (Custom PPT: \(settings.customPPTEnabled ? "ACTIVE" : "Profile Default"))")
+        let liveProf = ThermalProfile(wmiCode: snap.currentThermalProfile) ?? settings.thermalProfile
+        let livePL1 = snap.currentPL1Watts > 0 ? Int(snap.currentPL1Watts) : settings.cpuPL1SPLWatts
+        let livePL2 = snap.currentPL2Watts > 0 ? Int(snap.currentPL2Watts) : settings.cpuPL2SPPTWatts
+        print("  Thermal Profile  : \(liveProf.displayName) (WMI Code \(liveProf.wmiCode)) | Auto AC/Bat Switch: \(settings.autoSwitchProfileOnPowerChange ? "ON" : "OFF")")
+        print("  CPU Telemetry    : \(snap.cpuTempCelsius) °C | PL1 (SPL): \(livePL1) W | PL2 (SPPT): \(livePL2) W (Mode: \(settings.smartModeEnabled ? "Smart" : (settings.customPPTEnabled ? "Custom" : "Profile Default")))")
         print("  Cooling Fans     : CPU Fan = \(snap.cpuFanRPM) RPM | GPU Fan = \(snap.gpuFanRPM) RPM | Custom Curve: \(settings.customFanCurveEnabled ? "ACTIVE" : "Firmware Auto")")
         let gpus = inspector.inspectGPUs()
         let primaryGPU = gpus.first(where: { $0.isDrivingInternalDisplay })
@@ -153,6 +179,15 @@ struct AsusCtlMain {
         print("  GPU / MUX Mode   : \(snap.muxStateRawDSTS == 0x10000 ? "Ultimate (Direct \(primaryGPUName) -> \(brtInfo.internalPanelName))" : "Standard")")
         print("  Display Panel    : \(brtInfo.internalPanelName) Brightness = \(String(format: "%.1f%%", brtPct)) (\(brtInfo.backlightDriverClass))")
         print("  TUF Keyboard RGB : Mode = \(settings.rgbMode.displayName) | Color = \(hexColor) | Speed = \(settings.rgbSpeed.displayName) | Backlight = \(settings.keyboardBrightness.displayName)")
+        let smartState = SmartStateStore.shared.load()
+        let boostLive = NullMothBoostController().readState()
+        let hzLive = DisplayRefreshController().currentRefreshRateHz()
+        let privOK = NullMothBoostController().hasPasswordlessPrivilege()
+        let boostStr = boostLive.filePresent ? (boostLive.enabled == true ? "ON" : (boostLive.enabled == false ? "OFF" : "UNKNOWN")) : "N/A"
+        print("  Smart Regulation : \(settings.smartModeEnabled ? "ON (\(smartState.activeTier.rawValue))" : "OFF") | GPU Boost: \(boostStr) | Refresh: \(hzLive.map { "\($0)Hz" } ?? "?") | Privilege: \(privOK ? "Authorized" : "Not Authorized")")
+        if settings.smartModeEnabled && !smartState.reason.isEmpty {
+            print("  Smart Reason     : \(smartState.reason)")
+        }
         print("================================================================================")
     }
 
@@ -550,6 +585,56 @@ struct AsusCtlMain {
                     print("[OK] Keyboard Backlight Brightness set to \(lvl.displayName).")
                 default:
                     print("Usage: asusctl lighting <status|mode|color|speed|brightness>")
+                    exit(1)
+                }
+
+            case "smart":
+                let sub = args.count >= 2 ? args[1].lowercased() : "status"
+                switch sub {
+                case "status":
+                    let s = SettingsStore.shared.load()
+                    let st = SmartStateStore.shared.load()
+                    let boost = NullMothBoostController().readState()
+                    let priv = NullMothBoostController().hasPasswordlessPrivilege()
+                    let hz = DisplayRefreshController().currentRefreshRateHz()
+                    let lpm = MacOSLowPowerController().isLowPowerModeEnabled()
+                    print("Smart Mode       : \(s.smartModeEnabled ? "ON" : "OFF") (Tier: \(st.activeTier.rawValue))")
+                    print("Reason           : \(st.reason)")
+                    print("Refresh Policy   : \(s.smartRefreshPolicy.rawValue) (Current: \(hz.map { "\($0)Hz" } ?? "unknown"))")
+                    print("GPU Boost        : \(boost.enabled == true ? "ON" : (boost.enabled == false ? "OFF" : "unknown")) (Privilege: \(priv ? "Authorized" : "Missing — run 'asusctl smart authorize'"))")
+                    print("Low Power Mode   : \(lpm == true ? "ON" : (lpm == false ? "OFF" : "unknown"))")
+                case "on":
+                    SettingsStore.shared.update { $0.smartModeEnabled = true }
+                    print("[OK] Smart Mode enabled. Daemon will adjust CPU PPT, GPU Boost, refresh rate, and thermals automatically.")
+                case "off":
+                    SettingsStore.shared.update { $0.smartModeEnabled = false }
+                    print("[OK] Smart Mode disabled (switched to manual profile/PPT control).")
+                case "authorize":
+                    let rc = SmartPrivilegeHelper.installFromCLI()
+                    if rc == 0 {
+                        print("[OK] Installed scoped privilege rule at \(NullMothBoostController.sudoersRulePath).")
+                    } else {
+                        print("[ERROR] Failed to install privilege rule (exit=\(rc)).")
+                        exit(1)
+                    }
+                case "refresh":
+                    guard args.count >= 3 else {
+                        print("Usage: asusctl smart refresh <ac144|auto|manual>")
+                        exit(1)
+                    }
+                    let pol: SmartRefreshPolicy
+                    switch args[2].lowercased() {
+                    case "ac144", "ac144_battery60": pol = .ac144Battery60
+                    case "auto", "auto_all": pol = .autoAll
+                    case "manual", "off": pol = .manual
+                    default:
+                        print("Usage: asusctl smart refresh <ac144|auto|manual>")
+                        exit(1)
+                    }
+                    SettingsStore.shared.update { $0.smartRefreshPolicy = pol }
+                    print("[OK] Smart refresh rate policy set to \(pol.rawValue).")
+                default:
+                    print("Usage: asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>>")
                     exit(1)
                 }
 

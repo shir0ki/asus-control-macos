@@ -69,25 +69,49 @@ public struct MenuBarView: View {
                 )
             }
 
-            // Thermal Profile Selector
+            // Thermal Profile Selector + Smart Mode Toggle
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text("性能与温控模式")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("当前生效: \(viewModel.hardwareVerification.verifiedProfile.zhShortName)")
+                    Text(viewModel.settings.smartModeEnabled
+                         ? "智能: \(viewModel.smartState.activeTier.zhName)"
+                         : "手动: \(viewModel.hardwareVerification.verifiedProfile.zhShortName)")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(viewModel.settings.smartModeEnabled ? .cyan : .orange)
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    let isSmart = viewModel.settings.smartModeEnabled
+                    Button {
+                        viewModel.toggleSmartMode(!isSmart)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.caption2.bold())
+                            Text("智能")
+                                .font(.caption.bold())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(isSmart ? Color.cyan : Color(nsColor: .controlBackgroundColor))
+                        .foregroundStyle(isSmart ? Color.black : Color.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(isSmart ? Color.cyan : Color.secondary.opacity(0.25), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
                     ForEach(ThermalProfile.allCases) { profile in
-                        let isSelected = viewModel.settings.thermalProfile == profile
+                        let isSelected = !viewModel.settings.smartModeEnabled && viewModel.settings.thermalProfile == profile
                         let disabled = (profile == .turbo && !viewModel.snapshot.battery.externalConnected)
                         Button {
                             viewModel.setThermalProfile(profile)
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 if isSelected {
                                     Image(systemName: "checkmark")
                                         .font(.caption2.bold())
@@ -107,6 +131,32 @@ public struct MenuBarView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(disabled)
+                    }
+                }
+
+                // Compact live status strip for GPU Boost & Display Refresh Rate
+                HStack(spacing: 8) {
+                    let boostStr = viewModel.gpuBoostFilePresent
+                        ? (viewModel.gpuBoostEnabled == true ? "GPU Boost: 开" : (viewModel.gpuBoostEnabled == false ? "GPU Boost: 关(省电)" : "GPU Boost: ?"))
+                        : "GPU Boost: 无"
+                    Text(boostStr)
+                        .font(.caption2)
+                        .foregroundStyle(viewModel.gpuBoostEnabled == true ? .orange : .green)
+                    Text("•")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("刷新率: \(viewModel.currentRefreshHz.map { "\($0)Hz" } ?? "?")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if viewModel.settings.smartModeEnabled && !viewModel.privilegeAuthorized && viewModel.gpuBoostFilePresent {
+                        Button("授权自动切换") {
+                            viewModel.authorizeSmartPrivileges()
+                        }
+                        .font(.caption2.bold())
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .tint(.cyan)
                     }
                 }
             }

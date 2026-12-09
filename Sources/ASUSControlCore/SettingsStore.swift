@@ -27,6 +27,24 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
     public var rgbBlue: UInt8
     public var rgbSpeed: TufRGBSpeed
 
+    // MARK: - Smart Mode (Windows-like Dynamic Power / GPU / Refresh Regulation)
+    public var smartModeEnabled: Bool
+    public var smartRefreshPolicy: SmartRefreshPolicy
+    public var smartControlGPUBoost: Bool
+    public var smartControlLowPowerMode: Bool
+    public var smartControlKeyboardOnBattery: Bool
+    public var smartThermalGuardEnabled: Bool
+    public var smartACQuietPL1Watts: Int
+    public var smartACQuietPL2Watts: Int
+    public var smartACBoostPL1Watts: Int
+    public var smartACBoostPL2Watts: Int
+    public var smartBatteryPL1Watts: Int
+    public var smartBatteryPL2Watts: Int
+    public var smartThermalThrottleTempC: Int
+    public var smartThermalRecoverTempC: Int
+    public var smartCPUBoostThresholdPercent: Int
+    public var smartCustomHeavyApps: [String]
+
     public init(
         batteryChargeLimitPercent: Int = 80,
         thermalProfile: ThermalProfile = .balanced,
@@ -48,7 +66,23 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         rgbRed: UInt8 = 255,
         rgbGreen: UInt8 = 170,
         rgbBlue: UInt8 = 0,
-        rgbSpeed: TufRGBSpeed = .medium
+        rgbSpeed: TufRGBSpeed = .medium,
+        smartModeEnabled: Bool = true,
+        smartRefreshPolicy: SmartRefreshPolicy = .ac144Battery60,
+        smartControlGPUBoost: Bool = true,
+        smartControlLowPowerMode: Bool = true,
+        smartControlKeyboardOnBattery: Bool = true,
+        smartThermalGuardEnabled: Bool = true,
+        smartACQuietPL1Watts: Int = 35,
+        smartACQuietPL2Watts: Int = 45,
+        smartACBoostPL1Watts: Int = 65,
+        smartACBoostPL2Watts: Int = 85,
+        smartBatteryPL1Watts: Int = 25,
+        smartBatteryPL2Watts: Int = 35,
+        smartThermalThrottleTempC: Int = 82,
+        smartThermalRecoverTempC: Int = 70,
+        smartCPUBoostThresholdPercent: Int = 45,
+        smartCustomHeavyApps: [String] = []
     ) {
         self.batteryChargeLimitPercent = min(max(batteryChargeLimitPercent, 60), 100)
         self.thermalProfile = thermalProfile
@@ -71,6 +105,65 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         self.rgbGreen = rgbGreen
         self.rgbBlue = rgbBlue
         self.rgbSpeed = rgbSpeed
+        self.smartModeEnabled = smartModeEnabled
+        self.smartRefreshPolicy = smartRefreshPolicy
+        self.smartControlGPUBoost = smartControlGPUBoost
+        self.smartControlLowPowerMode = smartControlLowPowerMode
+        self.smartControlKeyboardOnBattery = smartControlKeyboardOnBattery
+        self.smartThermalGuardEnabled = smartThermalGuardEnabled
+        self.smartACQuietPL1Watts = smartACQuietPL1Watts
+        self.smartACQuietPL2Watts = smartACQuietPL2Watts
+        self.smartACBoostPL1Watts = smartACBoostPL1Watts
+        self.smartACBoostPL2Watts = smartACBoostPL2Watts
+        self.smartBatteryPL1Watts = smartBatteryPL1Watts
+        self.smartBatteryPL2Watts = smartBatteryPL2Watts
+        self.smartThermalThrottleTempC = smartThermalThrottleTempC
+        self.smartThermalRecoverTempC = smartThermalRecoverTempC
+        self.smartCPUBoostThresholdPercent = smartCPUBoostThresholdPercent
+        self.smartCustomHeavyApps = smartCustomHeavyApps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ASUSControlSettings()
+        self.batteryChargeLimitPercent = min(max(try c.decodeIfPresent(Int.self, forKey: .batteryChargeLimitPercent) ?? d.batteryChargeLimitPercent, 60), 100)
+        self.thermalProfile = try c.decodeIfPresent(ThermalProfile.self, forKey: .thermalProfile) ?? d.thermalProfile
+        self.acPreferredProfile = try c.decodeIfPresent(ThermalProfile.self, forKey: .acPreferredProfile) ?? d.acPreferredProfile
+        let decodedBat = try c.decodeIfPresent(ThermalProfile.self, forKey: .batteryPreferredProfile) ?? d.batteryPreferredProfile
+        self.batteryPreferredProfile = decodedBat == .turbo ? .balanced : decodedBat
+        self.autoSwitchProfileOnPowerChange = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchProfileOnPowerChange) ?? d.autoSwitchProfileOnPowerChange
+        self.restoreOnWake = try c.decodeIfPresent(Bool.self, forKey: .restoreOnWake) ?? d.restoreOnWake
+        self.customFanCurveEnabled = try c.decodeIfPresent(Bool.self, forKey: .customFanCurveEnabled) ?? d.customFanCurveEnabled
+        self.customCPUFanTemps = try c.decodeIfPresent([UInt8].self, forKey: .customCPUFanTemps) ?? d.customCPUFanTemps
+        self.customCPUFanDuties = try c.decodeIfPresent([UInt8].self, forKey: .customCPUFanDuties) ?? d.customCPUFanDuties
+        self.customGPUFanTemps = try c.decodeIfPresent([UInt8].self, forKey: .customGPUFanTemps) ?? d.customGPUFanTemps
+        self.customGPUFanDuties = try c.decodeIfPresent([UInt8].self, forKey: .customGPUFanDuties) ?? d.customGPUFanDuties
+        self.customPPTEnabled = try c.decodeIfPresent(Bool.self, forKey: .customPPTEnabled) ?? d.customPPTEnabled
+        self.cpuPL1SPLWatts = try c.decodeIfPresent(Int.self, forKey: .cpuPL1SPLWatts) ?? d.cpuPL1SPLWatts
+        self.cpuPL2SPPTWatts = try c.decodeIfPresent(Int.self, forKey: .cpuPL2SPPTWatts) ?? d.cpuPL2SPPTWatts
+        self.lastDisplayBrightnessPercent = try c.decodeIfPresent(Double.self, forKey: .lastDisplayBrightnessPercent) ?? d.lastDisplayBrightnessPercent
+        self.keyboardBrightness = try c.decodeIfPresent(KeyboardBrightnessLevel.self, forKey: .keyboardBrightness) ?? d.keyboardBrightness
+        self.rgbMode = try c.decodeIfPresent(TufRGBMode.self, forKey: .rgbMode) ?? d.rgbMode
+        self.rgbRed = try c.decodeIfPresent(UInt8.self, forKey: .rgbRed) ?? d.rgbRed
+        self.rgbGreen = try c.decodeIfPresent(UInt8.self, forKey: .rgbGreen) ?? d.rgbGreen
+        self.rgbBlue = try c.decodeIfPresent(UInt8.self, forKey: .rgbBlue) ?? d.rgbBlue
+        self.rgbSpeed = try c.decodeIfPresent(TufRGBSpeed.self, forKey: .rgbSpeed) ?? d.rgbSpeed
+        self.smartModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartModeEnabled) ?? d.smartModeEnabled
+        self.smartRefreshPolicy = try c.decodeIfPresent(SmartRefreshPolicy.self, forKey: .smartRefreshPolicy) ?? d.smartRefreshPolicy
+        self.smartControlGPUBoost = try c.decodeIfPresent(Bool.self, forKey: .smartControlGPUBoost) ?? d.smartControlGPUBoost
+        self.smartControlLowPowerMode = try c.decodeIfPresent(Bool.self, forKey: .smartControlLowPowerMode) ?? d.smartControlLowPowerMode
+        self.smartControlKeyboardOnBattery = try c.decodeIfPresent(Bool.self, forKey: .smartControlKeyboardOnBattery) ?? d.smartControlKeyboardOnBattery
+        self.smartThermalGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartThermalGuardEnabled) ?? d.smartThermalGuardEnabled
+        self.smartACQuietPL1Watts = try c.decodeIfPresent(Int.self, forKey: .smartACQuietPL1Watts) ?? d.smartACQuietPL1Watts
+        self.smartACQuietPL2Watts = try c.decodeIfPresent(Int.self, forKey: .smartACQuietPL2Watts) ?? d.smartACQuietPL2Watts
+        self.smartACBoostPL1Watts = try c.decodeIfPresent(Int.self, forKey: .smartACBoostPL1Watts) ?? d.smartACBoostPL1Watts
+        self.smartACBoostPL2Watts = try c.decodeIfPresent(Int.self, forKey: .smartACBoostPL2Watts) ?? d.smartACBoostPL2Watts
+        self.smartBatteryPL1Watts = try c.decodeIfPresent(Int.self, forKey: .smartBatteryPL1Watts) ?? d.smartBatteryPL1Watts
+        self.smartBatteryPL2Watts = try c.decodeIfPresent(Int.self, forKey: .smartBatteryPL2Watts) ?? d.smartBatteryPL2Watts
+        self.smartThermalThrottleTempC = try c.decodeIfPresent(Int.self, forKey: .smartThermalThrottleTempC) ?? d.smartThermalThrottleTempC
+        self.smartThermalRecoverTempC = try c.decodeIfPresent(Int.self, forKey: .smartThermalRecoverTempC) ?? d.smartThermalRecoverTempC
+        self.smartCPUBoostThresholdPercent = try c.decodeIfPresent(Int.self, forKey: .smartCPUBoostThresholdPercent) ?? d.smartCPUBoostThresholdPercent
+        self.smartCustomHeavyApps = try c.decodeIfPresent([String].self, forKey: .smartCustomHeavyApps) ?? d.smartCustomHeavyApps
     }
 }
 
@@ -194,18 +287,20 @@ public final class SettingsStore: @unchecked Sendable {
             appliedLogs.append("Battery charge limit error: \(error.localizedDescription)")
         }
 
-        // 2. Thermal Profile (based on AC vs Battery if autoSwitchProfileOnPowerChange is enabled)
-        let targetProfile: ThermalProfile
-        if settings.autoSwitchProfileOnPowerChange {
-            targetProfile = onAC ? settings.acPreferredProfile : settings.batteryPreferredProfile
-        } else {
-            targetProfile = onAC ? settings.thermalProfile : (settings.thermalProfile == .turbo ? .balanced : settings.thermalProfile)
-        }
-        do {
-            try bridge.setThermalProfile(targetProfile)
-            appliedLogs.append("Thermal profile -> \(targetProfile.displayName) (onAC=\(onAC))")
-        } catch {
-            appliedLogs.append("Thermal profile error: \(error.localizedDescription)")
+        // 2. Thermal Profile & Custom PPT (skipped when Smart Mode daemon manages them dynamically)
+        if !settings.smartModeEnabled {
+            let targetProfile: ThermalProfile
+            if settings.autoSwitchProfileOnPowerChange {
+                targetProfile = onAC ? settings.acPreferredProfile : settings.batteryPreferredProfile
+            } else {
+                targetProfile = onAC ? settings.thermalProfile : (settings.thermalProfile == .turbo ? .balanced : settings.thermalProfile)
+            }
+            do {
+                try bridge.setThermalProfile(targetProfile)
+                appliedLogs.append("Thermal profile -> \(targetProfile.displayName) (onAC=\(onAC))")
+            } catch {
+                appliedLogs.append("Thermal profile error: \(error.localizedDescription)")
+            }
         }
 
         // 3. Custom Fan Curves (if enabled)
@@ -227,8 +322,8 @@ public final class SettingsStore: @unchecked Sendable {
             }
         }
 
-        // 4. Custom CPU PPT Limits (if enabled)
-        if settings.customPPTEnabled {
+        // 4. Custom CPU PPT Limits (if enabled and Smart Mode is off)
+        if !settings.smartModeEnabled && settings.customPPTEnabled {
             let safePL1 = onAC ? min(settings.cpuPL1SPLWatts, 90) : min(settings.cpuPL1SPLWatts, 45)
             let safePL2 = onAC ? min(settings.cpuPL2SPPTWatts, 115) : min(settings.cpuPL2SPPTWatts, 60)
             do {

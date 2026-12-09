@@ -14,6 +14,13 @@ public final class AppViewModel: ObservableObject {
     @Published public var statusBannerMessage: String = "华硕控制台 — 就绪"
     @Published public var statusBannerIsError: Bool = false
     @Published public var kernelLogText: String = ""
+    @Published public var smartState: SmartModeRuntimeState = SmartModeRuntimeState()
+    @Published public var currentRefreshHz: Int? = nil
+    @Published public var supportedRefreshRatesHz: [Int] = []
+    @Published public var gpuBoostEnabled: Bool? = nil
+    @Published public var gpuBoostFilePresent: Bool = false
+    @Published public var privilegeAuthorized: Bool = false
+    @Published public var newHeavyAppKeyword: String = ""
 
     // Editable 8-point curves in UI
     @Published public var editCPUTemps: [Double] = [50, 56, 62, 66, 70, 74, 78, 82]
@@ -29,6 +36,8 @@ public final class AppViewModel: ObservableObject {
     private let bridge = AsusBridgeClient()
     private let brightnessCtrl = DisplayBrightnessController()
     private let lightingCtrl = TufKeyboardLightingController()
+    private let displayRefreshCtrl = DisplayRefreshController()
+    private let boostCtrl = NullMothBoostController()
     private let workerQueue = DispatchQueue(label: "org.asuscontrol.app.worker", qos: .userInitiated)
     private var refreshTimer: Timer?
     private var isRefreshing = false
@@ -59,6 +68,13 @@ public final class AppViewModel: ObservableObject {
         self.editPL1Watts = Double(loadedSettings.cpuPL1SPLWatts)
         self.editPL2Watts = Double(loadedSettings.cpuPL2SPPTWatts)
         self.kernelLogText = client.readKernelLogProperty() ?? ""
+        self.smartState = SmartStateStore.shared.load()
+        self.currentRefreshHz = DisplayRefreshController().currentRefreshRateHz()
+        self.supportedRefreshRatesHz = DisplayRefreshController().supportedRefreshRatesHz()
+        let bState = NullMothBoostController().readState()
+        self.gpuBoostFilePresent = bState.filePresent
+        self.gpuBoostEnabled = bState.enabled
+        self.privilegeAuthorized = NullMothBoostController().hasPasswordlessPrivilege()
         self.statusBannerMessage = "\(initialSnap.host.systemProduct) — 就绪"
 
         // Live IPC: coalesce external updates from asusctl / asusctld on main queue.
@@ -104,6 +120,8 @@ public final class AppViewModel: ObservableObject {
         let matrix = self.matrix
         let bridge = self.bridge
         let brightnessCtrl = self.brightnessCtrl
+        let displayRefreshCtrl = self.displayRefreshCtrl
+        let boostCtrl = self.boostCtrl
 
         workerQueue.async { [weak self] in
             let snap = matrix.captureSnapshot()
@@ -112,6 +130,11 @@ public final class AppViewModel: ObservableObject {
             let hwVerify = bridge.readLiveHardwareVerification()
             let brt = try? brightnessCtrl.getBrightnessPercent()
             let klog = bridge.readKernelLogProperty() ?? ""
+            let sState = SmartStateStore.shared.load()
+            let curHz = displayRefreshCtrl.currentRefreshRateHz()
+            let supHz = displayRefreshCtrl.supportedRefreshRatesHz()
+            let bState = boostCtrl.readState()
+            let privOK = boostCtrl.hasPasswordlessPrivilege()
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -121,6 +144,12 @@ public final class AppViewModel: ObservableObject {
                 self.hardwareVerification = hwVerify
                 if let brt { self.displayBrightnessPercent = brt }
                 self.kernelLogText = klog
+                self.smartState = sState
+                self.currentRefreshHz = curHz
+                if !supHz.isEmpty { self.supportedRefreshRatesHz = supHz }
+                self.gpuBoostFilePresent = bState.filePresent
+                self.gpuBoostEnabled = bState.enabled
+                self.privilegeAuthorized = privOK
 
                 self.isRefreshing = false
                 if self.pendingRefresh {
@@ -176,12 +205,121 @@ public final class AppViewModel: ObservableObject {
     public func setThermalProfile(_ profile: ThermalProfile) {
         let bridge = self.bridge
         runHardwareWrite({
+            SettingsStore.shared.update { $0.smartModeEnabled = false }
             let _ = try bridge.applyFullThermalProfile(profile)
-            return "已切换至「\(profile.zhName)」模式"
+            return "已切换至手动「\(profile.zhName)」模式（智能模式已暂停）"
         }, onSuccessExtra: { [weak self] loaded in
             self?.editPL1Watts = Double(loaded.cpuPL1SPLWatts)
             self?.editPL2Watts = Double(loaded.cpuPL2SPPTWatts)
         })
+    }
+
+    // MARK: - Smart Mode Actions
+
+    public func toggleSmartMode(_ enabled: Bool) {
+        self.settings = SettingsStore.shared.update {
+            $0.smartModeEnabled = enabled
+        }
+        showStatus(enabled ? "已开启智能自动调节（由后台守护按电源/温度/负载实时调度）" : "已关闭智能自动调节，切回手动模式")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.refreshTelemetry()
+        }
+    }
+
+    public func setSmartRefreshPolicy(_ policy: SmartRefreshPolicy) {
+        self.settings = SettingsStore.shared.update {
+            $0.smartRefreshPolicy = policy
+        }
+        showStatus("屏幕智能刷新率策略已更新：\(policy.zhName)")
+    }
+
+    public func setSmartControlFlags(
+        gpuBoost: Bool? = nil,
+        lowPowerMode: Bool? = nil,
+        kbdBattery: Bool? = nil,
+        thermalGuard: Bool? = nil
+    ) {
+        self.settings = SettingsStore.shared.update {
+            if let gpuBoost { $0.smartControlGPUBoost = gpuBoost }
+            if let lowPowerMode { $0.smartControlLowPowerMode = lowPowerMode }
+            if let kbdBattery { $0.smartControlKeyboardOnBattery = kbdBattery }
+            if let thermalGuard { $0.smartThermalGuardEnabled = thermalGuard }
+        }
+    }
+
+    public func updateSmartPowerBudgets(
+        batteryPL1: Int? = nil,
+        batteryPL2: Int? = nil,
+        acQuietPL1: Int? = nil,
+        acQuietPL2: Int? = nil,
+        acBoostPL1: Int? = nil,
+        acBoostPL2: Int? = nil,
+        throttleTempC: Int? = nil,
+        cpuThresholdPct: Int? = nil
+    ) {
+        self.settings = SettingsStore.shared.update {
+            if let batteryPL1 { $0.smartBatteryPL1Watts = min(max(batteryPL1, 15), 45) }
+            if let batteryPL2 { $0.smartBatteryPL2Watts = min(max(batteryPL2, max(25, $0.smartBatteryPL1Watts)), 60) }
+            if let acQuietPL1 { $0.smartACQuietPL1Watts = min(max(acQuietPL1, 15), 65) }
+            if let acQuietPL2 { $0.smartACQuietPL2Watts = min(max(acQuietPL2, max(25, $0.smartACQuietPL1Watts)), 85) }
+            if let acBoostPL1 { $0.smartACBoostPL1Watts = min(max(acBoostPL1, 25), 90) }
+            if let acBoostPL2 { $0.smartACBoostPL2Watts = min(max(acBoostPL2, max(35, $0.smartACBoostPL1Watts)), 115) }
+            if let throttleTempC {
+                $0.smartThermalThrottleTempC = min(max(throttleTempC, 72), 95)
+                $0.smartThermalRecoverTempC = max(55, $0.smartThermalThrottleTempC - 12)
+            }
+            if let cpuThresholdPct { $0.smartCPUBoostThresholdPercent = min(max(cpuThresholdPct, 20), 95) }
+        }
+        showStatus("已保存智能调度功耗与温控阈值")
+    }
+
+    public func addHeavyAppKeyword() {
+        let trimmed = newHeavyAppKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.settings = SettingsStore.shared.update {
+            if !$0.smartCustomHeavyApps.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                $0.smartCustomHeavyApps.append(trimmed)
+            }
+        }
+        self.newHeavyAppKeyword = ""
+        showStatus("已添加重载触发应用关键字：\(trimmed)")
+    }
+
+    public func removeHeavyAppKeyword(_ keyword: String) {
+        self.settings = SettingsStore.shared.update {
+            $0.smartCustomHeavyApps.removeAll { $0 == keyword }
+        }
+    }
+
+    public func authorizeSmartPrivileges() {
+        do {
+            try SmartPrivilegeHelper.installViaAdminPrompt()
+            self.privilegeAuthorized = boostCtrl.hasPasswordlessPrivilege()
+            // Nudge daemon to apply GPU boost & low power mode immediately
+            SettingsStore.shared.update { $0.smartModeEnabled = true }
+            showStatus("已授权智能联动（GPU Boost 与系统低电量模式免密自动切换已就绪）")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.refreshTelemetry()
+            }
+        } catch {
+            showStatus("授权未完成：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func switchDisplayRefreshRate(_ hz: Int) {
+        let ctrl = self.displayRefreshCtrl
+        workerQueue.async { [weak self] in
+            let ok = ctrl.setRefreshRate(targetHz: hz)
+            let nowHz = ctrl.currentRefreshRateHz()
+            DispatchQueue.main.async { [weak self] in
+                self?.currentRefreshHz = nowHz
+                if ok {
+                    self?.showStatus("已切换屏幕刷新率至 \(hz) Hz")
+                } else {
+                    self?.showStatus("未能切换至 \(hz) Hz", isError: true)
+                }
+            }
+        }
     }
 
     public func toggleAutoSwitchProfile(_ enabled: Bool) {
@@ -263,8 +401,9 @@ public final class AppViewModel: ObservableObject {
         let pl2 = Int(editPL2Watts.rounded())
         let bridge = self.bridge
         runHardwareWrite {
+            SettingsStore.shared.update { $0.smartModeEnabled = false }
             try bridge.setCPUPowerLimits(pl1SPLWatts: pl1, pl2SPPTWatts: pl2)
-            return "已应用 CPU 功耗上限：PL1 (长时) = \(pl1) W，PL2 (短时) = \(pl2) W"
+            return "已应用手动 CPU 功耗上限：PL1 = \(pl1) W，PL2 = \(pl2) W（智能模式已暂停）"
         }
     }
 

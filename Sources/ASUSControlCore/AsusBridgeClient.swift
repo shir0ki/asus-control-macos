@@ -534,7 +534,7 @@ public struct AsusBridgeClient: Sendable {
 
     /// Sets the firmware thermal profile (`0 = Balanced/Performance`, `1 = Turbo`, `2 = Silent`) via `DEVS(0x00120075)`.
     @discardableResult
-    public func setThermalProfile(_ profile: ThermalProfile) throws -> UInt32 {
+    public func setThermalProfile(_ profile: ThermalProfile, persist: Bool = true) throws -> UInt32 {
         let onAC = IORegistryInspector().inspectBattery().externalConnected
         if profile == .turbo && !onAC {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotPermitted),
@@ -573,9 +573,11 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        SettingsStore.shared.update {
-            $0.thermalProfile = profile
-            $0.customFanCurveEnabled = false
+        if persist {
+            SettingsStore.shared.update {
+                $0.thermalProfile = profile
+                $0.customFanCurveEnabled = false
+            }
         }
         return res
     }
@@ -672,7 +674,7 @@ public struct AsusBridgeClient: Sendable {
 
     /// Sets CPU PL1 (SPL, `0x001200A3` -> `EC0.PL1V`) and PL2 (SPPT, `0x001200A0` -> `EC0.PL2V`) in Watts.
     @discardableResult
-    public func setCPUPowerLimits(pl1SPLWatts: Int, pl2SPPTWatts: Int) throws -> (UInt32, UInt32) {
+    public func setCPUPowerLimits(pl1SPLWatts: Int, pl2SPPTWatts: Int, persist: Bool = true) throws -> (UInt32, UInt32) {
         let onAC = IORegistryInspector().inspectBattery().externalConnected
         let maxPL1 = onAC ? 90 : 45
         let maxPL2 = onAC ? 115 : 60
@@ -712,10 +714,12 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        SettingsStore.shared.update {
-            $0.customPPTEnabled = true
-            $0.cpuPL1SPLWatts = pl1SPLWatts
-            $0.cpuPL2SPPTWatts = pl2SPPTWatts
+        if persist {
+            SettingsStore.shared.update {
+                $0.customPPTEnabled = true
+                $0.cpuPL1SPLWatts = pl1SPLWatts
+                $0.cpuPL2SPPTWatts = pl2SPPTWatts
+            }
         }
         return outPair
     }

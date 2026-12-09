@@ -62,3 +62,33 @@ extension VerificationStatus {
         }
     }
 }
+
+extension SmartTier {
+    var zhName: String {
+        switch self {
+        case .batteryEco:      return "电池静音省电"
+        case .acQuiet:         return "插电轻载静音"
+        case .acBoost:         return "插电重载加速"
+        case .thermalThrottle: return "高温降功保护"
+        case .manual:          return "手动模式"
+        }
+    }
+}
+
+extension SmartRefreshPolicy {
+    var zhName: String {
+        switch self {
+        case .ac144Battery60: return "电池 60Hz / 插电 144Hz（类似 Windows）"
+        case .autoAll:        return "轻载 60Hz / 游戏重载 144Hz（最省电）"
+        case .manual:         return "不自动改变刷新率"
+        }
+    }
+
+    var zhShortName: String {
+        switch self {
+        case .ac144Battery60: return "电池60 / 插电144"
+        case .autoAll:        return "轻载60 / 重载144"
+        case .manual:         return "保持手动"
+        }
+    }
+}

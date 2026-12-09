@@ -166,8 +166,21 @@ public struct DashboardView: View {
                         Text("性能与温控模式")
                             .font(.subheadline.bold())
                         HStack(spacing: 8) {
+                            let isSmart = viewModel.settings.smartModeEnabled
+                            Button {
+                                viewModel.toggleSmartMode(!isSmart)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "sparkles").font(.caption2.bold())
+                                    Text("智能")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isSmart ? .cyan : Color.secondary.opacity(0.2))
+                            .foregroundStyle(isSmart ? Color.black : Color.primary)
+
                             ForEach(ThermalProfile.allCases) { prof in
-                                let isSel = viewModel.settings.thermalProfile == prof
+                                let isSel = !viewModel.settings.smartModeEnabled && viewModel.settings.thermalProfile == prof
                                 Button {
                                     viewModel.setThermalProfile(prof)
                                 } label: {
@@ -216,11 +229,179 @@ public struct DashboardView: View {
 
     private var performanceSection: some View {
         VStack(alignment: .leading, spacing: 20) {
-            GroupBox("华硕性能与温控模式（WMI 0x00120075）") {
+            GroupBox("智能功耗与温控调度（类似 Windows 自动调节）") {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Toggle(
+                            "启用智能自动调节（自动联动 CPU 功耗墙、GPU Boost、刷新率与高温保护）",
+                            isOn: Binding(
+                                get: { viewModel.settings.smartModeEnabled },
+                                set: { viewModel.toggleSmartMode($0) }
+                            )
+                        )
+                        .font(.subheadline.bold())
+                        Spacer()
+                        Text(viewModel.settings.smartModeEnabled ? viewModel.smartState.activeTier.zhName : "已暂停（手动）")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(viewModel.settings.smartModeEnabled ? Color.cyan.opacity(0.2) : Color.secondary.opacity(0.15))
+                            .foregroundStyle(viewModel.settings.smartModeEnabled ? Color.cyan : Color.secondary)
+                            .clipShape(Capsule())
+                    }
+
+                    if !viewModel.smartState.reason.isEmpty {
+                        Text("当前策略状态：\(viewModel.smartState.reason)（CPU 负载 \(String(format: "%.0f%%", viewModel.smartState.cpuLoadPercent)) • 当前生效 \(viewModel.hardwareVerification.verifiedProfile.zhShortName) \(viewModel.hardwareVerification.verifiedPL1Watts)W/\(viewModel.hardwareVerification.verifiedPL2Watts)W • 刷新率 \(viewModel.currentRefreshHz.map { "\($0)Hz" } ?? "?")）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !viewModel.privilegeAuthorized {
+                        HStack(spacing: 12) {
+                            Image(systemName: "lock.shield")
+                                .foregroundStyle(.orange)
+                            Text("尚未授权后台免密控制 GPU Boost（boost_daemon.sh）与系统低电量模式（pmset）。点击右侧按钮授权一次后即可全自动无缝切换。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("一键授权") {
+                                viewModel.authorizeSmartPrivileges()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.cyan)
+                            .foregroundStyle(.black)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundStyle(.green)
+                            Text("免密调度权限已就绪（GPU Boost 当前：\(viewModel.gpuBoostEnabled == true ? "开启" : (viewModel.gpuBoostEnabled == false ? "关闭（空闲省电）" : "未知"))）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Divider()
+
+                    HStack(spacing: 20) {
+                        Picker("屏幕刷新率策略：", selection: Binding(
+                            get: { viewModel.settings.smartRefreshPolicy },
+                            set: { viewModel.setSmartRefreshPolicy($0) }
+                        )) {
+                            ForEach(SmartRefreshPolicy.allCases) { pol in
+                                Text(pol.zhName).tag(pol)
+                            }
+                        }
+                        .frame(maxWidth: 460)
+
+                        Spacer()
+
+                        if !viewModel.supportedRefreshRatesHz.isEmpty {
+                            HStack(spacing: 6) {
+                                Text("手动测试:")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                ForEach(viewModel.supportedRefreshRatesHz, id: \.self) { hz in
+                                    Button("\(hz)Hz") {
+                                        viewModel.switchDisplayRefreshRate(hz)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
+                        Toggle("空闲/电池自动关闭 GPU 强制 Boost（重载自动开启）", isOn: Binding(
+                            get: { viewModel.settings.smartControlGPUBoost },
+                            set: { viewModel.setSmartControlFlags(gpuBoost: $0) }
+                        ))
+                        Toggle("电池供电时自动开启 macOS 低电量模式", isOn: Binding(
+                            get: { viewModel.settings.smartControlLowPowerMode },
+                            set: { viewModel.setSmartControlFlags(lowPowerMode: $0) }
+                        ))
+                        Toggle("电池供电时自动熄灭键盘背光省电（插电恢复）", isOn: Binding(
+                            get: { viewModel.settings.smartControlKeyboardOnBattery },
+                            set: { viewModel.setSmartControlFlags(kbdBattery: $0) }
+                        ))
+                        Toggle("高温降功保护（≥ \(viewModel.settings.smartThermalThrottleTempC)°C 自动降功，≤ \(viewModel.settings.smartThermalRecoverTempC)°C 恢复）", isOn: Binding(
+                            get: { viewModel.settings.smartThermalGuardEnabled },
+                            set: { viewModel.setSmartControlFlags(thermalGuard: $0) }
+                        ))
+                    }
+                    .font(.caption)
+
+                    Divider()
+
+                    // Three-tier PPT budget quick presets & heavy-app list
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("电池静音档: PL1 \(viewModel.settings.smartBatteryPL1Watts)W / PL2 \(viewModel.settings.smartBatteryPL2Watts)W")
+                                .font(.caption.monospaced())
+                            Text("插电轻载档: PL1 \(viewModel.settings.smartACQuietPL1Watts)W / PL2 \(viewModel.settings.smartACQuietPL2Watts)W")
+                                .font(.caption.monospaced())
+                            Text("插电重载档: PL1 \(viewModel.settings.smartACBoostPL1Watts)W / PL2 \(viewModel.settings.smartACBoostPL2Watts)W（CPU ≥ \(viewModel.settings.smartCPUBoostThresholdPercent)% 或前台为重载应用）")
+                                .font(.caption.monospaced())
+                        }
+                        Spacer()
+                        Menu("快捷预设") {
+                            Button("极静降温（电池20/30W • 轻载28/38W • 重载55/75W）") {
+                                viewModel.updateSmartPowerBudgets(batteryPL1: 20, batteryPL2: 30, acQuietPL1: 28, acQuietPL2: 38, acBoostPL1: 55, acBoostPL2: 75)
+                            }
+                            Button("均衡推荐（电池25/35W • 轻载35/45W • 重载65/85W）") {
+                                viewModel.updateSmartPowerBudgets(batteryPL1: 25, batteryPL2: 35, acQuietPL1: 35, acQuietPL2: 45, acBoostPL1: 65, acBoostPL2: 85)
+                            }
+                            Button("高能游戏（电池28/38W • 轻载45/60W • 重载80/105W）") {
+                                viewModel.updateSmartPowerBudgets(batteryPL1: 28, batteryPL2: 38, acQuietPL1: 45, acQuietPL2: 60, acBoostPL1: 80, acBoostPL2: 105)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("添加需要自动满血加速的应用名或关键字（如 blender, steam, 某游戏）", text: $viewModel.newHeavyAppKeyword)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                        Button("添加") {
+                            viewModel.addHeavyAppKeyword()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if !viewModel.settings.smartCustomHeavyApps.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(viewModel.settings.smartCustomHeavyApps, id: \.self) { kw in
+                                    HStack(spacing: 4) {
+                                        Text(kw).font(.caption2)
+                                        Button {
+                                            viewModel.removeHeavyAppKeyword(kw)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill").font(.caption2)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.cyan.opacity(0.15))
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+            }
+
+            GroupBox("手动性能与温控模式（WMI 0x00120075 — 点击任一档位将暂停智能模式）") {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
                         ForEach(ThermalProfile.allCases) { profile in
-                            let selected = viewModel.settings.thermalProfile == profile
+                            let selected = !viewModel.settings.smartModeEnabled && viewModel.settings.thermalProfile == profile
                             let disabled = profile == .turbo && !viewModel.snapshot.battery.externalConnected
                             let limits = profile.defaultPowerLimits(onAC: viewModel.snapshot.battery.externalConnected)
                             Button {

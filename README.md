@@ -10,6 +10,10 @@
   - `AsusBridgeClient` 复用 `IOUserClient` 连接，恢复内核端 `100 ms` 写入限流；
   - `AppViewModel` 将 IOKit/ACPI 读写移至后台串行队列，给滑块与调色盘增加防抖。
 - **本机硬件适配**：补充识别 `FA507UV`、AMD CPU 拓扑以及 RTX 4060（`10DE:28E0`）等非 `FX707ZM` 硬件。
+- **智能自动调节模式（Smart Mode）**：
+  - 依据插电/电池状态、前台重载/游戏应用、CPU 持续负载与封装温度自动在「电池静音省电 / 插电轻载静音 / 插电重载加速 / 高温降功保护」之间切换；
+  - 支持动态下发 `Silent`/`Balanced` 温控档与 `PL1/PL2` 功耗墙、CoreGraphics 自动切换内屏 `60Hz / 144Hz`、电池自动熄灭键盘背光并恢复，以及可选通过受限 `sudoers` 授权联动 NullMoth `GPU Boost` 与 `pmset` 低电量模式；
+  - 新增 `asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>>` 终端控制命令。
 
 ## 组件说明
 

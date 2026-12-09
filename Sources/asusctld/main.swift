@@ -44,8 +44,203 @@ struct AsusCtlDaemonMain {
         }
     }
 
-    static func handlePowerSourceChange(onAC: Bool) {
+    final class SmartModeCoordinator: @unchecked Sendable {
+        private let bridge = AsusBridgeClient()
+        private let inspector = IORegistryInspector()
+        private let cpuSampler = CPULoadSampler()
+        private let appDetector = FrontmostAppDetector()
+        private let boostCtrl = NullMothBoostController()
+        private let lowPowerCtrl = MacOSLowPowerController()
+        private let displayCtrl = DisplayRefreshController()
+        private let engine = SmartModePolicyEngine()
+
+        private var lastTier: SmartTier?
+        private var lastAppliedPL1: Int?
+        private var lastAppliedPL2: Int?
+        private var keyboardDimmedBySmart = false
+        private var cachedLowPowerMode: Bool?
+        private var lastLowPowerSampleTime: Date = .distantPast
+
+        func resetEngine() {
+            engine.reset()
+            lastTier = nil
+            lastAppliedPL1 = nil
+            lastAppliedPL2 = nil
+        }
+
+        func evaluateAndApply(force: Bool = false) {
+            if force {
+                lastTier = nil
+                lastAppliedPL1 = nil
+                lastAppliedPL2 = nil
+            }
+
+            let settings = SettingsStore.shared.load()
+            let now = Date()
+            let snap = try? bridge.fetchSnapshot()
+            let onAC = inspector.inspectBattery().externalConnected
+            let cpuLoad = cpuSampler.samplePercent()
+            let front = appDetector.currentFrontmost(customKeywords: settings.smartCustomHeavyApps)
+            let boostState = boostCtrl.readState()
+            let hasPrivilege = boostCtrl.hasPasswordlessPrivilege()
+            let currentHz = displayCtrl.currentRefreshRateHz()
+
+            if cachedLowPowerMode == nil || force || now.timeIntervalSince(lastLowPowerSampleTime) >= 16 {
+                cachedLowPowerMode = lowPowerCtrl.isLowPowerModeEnabled()
+                lastLowPowerSampleTime = now
+            }
+
+            let iso = ISO8601DateFormatter().string(from: now)
+
+            guard settings.smartModeEnabled else {
+                if keyboardDimmedBySmart {
+                    _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                    keyboardDimmedBySmart = false
+                }
+                engine.reset()
+                lastTier = nil
+                let liveProf = ThermalProfile(wmiCode: snap?.currentThermalProfile ?? settings.thermalProfile.wmiCode) ?? settings.thermalProfile
+                let livePL1 = Int(snap?.currentPL1Watts ?? 0) > 0 ? Int(snap?.currentPL1Watts ?? 0) : settings.cpuPL1SPLWatts
+                let livePL2 = Int(snap?.currentPL2Watts ?? 0) > 0 ? Int(snap?.currentPL2Watts ?? 0) : settings.cpuPL2SPPTWatts
+                SmartStateStore.shared.saveIfMeaningfullyChanged(
+                    SmartModeRuntimeState(
+                        smartModeEnabled: false,
+                        activeTier: .manual,
+                        reason: "当前处于手动模式（\(liveProf.displayName)）",
+                        gpuBoostFilePresent: boostState.filePresent,
+                        gpuBoostEnabled: boostState.enabled,
+                        privilegeHelperInstalled: hasPrivilege,
+                        currentRefreshHz: currentHz,
+                        lowPowerModeEnabled: cachedLowPowerMode,
+                        appliedProfile: liveProf,
+                        appliedPL1Watts: livePL1,
+                        appliedPL2Watts: livePL2,
+                        cpuLoadPercent: cpuLoad,
+                        frontmostAppName: front.name,
+                        updatedAtISO8601: iso
+                    )
+                )
+                return
+            }
+
+            let tempC = Int(snap?.cpuTempCelsius ?? 0)
+            let sample = SmartModeSample(
+                onACPower: onAC,
+                cpuTempCelsius: tempC,
+                cpuLoadPercent: cpuLoad,
+                frontmostAppName: front.name,
+                frontmostBundleID: front.bundleID,
+                activeHeavyAppMatch: front.heavyMatch,
+                now: now
+            )
+            let decision = engine.evaluate(sample: sample, settings: settings)
+            let tierChanged = (lastTier != decision.tier)
+
+            var didApplyProfile = false
+            let liveProfWMI = snap?.currentThermalProfile
+            if bridge.isAvailable() && (liveProfWMI != decision.targetThermalProfile.wmiCode || tierChanged) {
+                do {
+                    try bridge.setThermalProfile(decision.targetThermalProfile, persist: false)
+                    didApplyProfile = true
+                    Thread.sleep(forTimeInterval: 0.15)
+                } catch {
+                    AsusCtlDaemonMain.log("SmartMode setThermalProfile error: \(error.localizedDescription)")
+                }
+            }
+
+            let livePL1 = Int(snap?.currentPL1Watts ?? 0)
+            let livePL2 = Int(snap?.currentPL2Watts ?? 0)
+            let needsPPTWrite = didApplyProfile
+                || lastAppliedPL1 != decision.targetPL1Watts
+                || lastAppliedPL2 != decision.targetPL2Watts
+                || (livePL1 > 0 && livePL1 != decision.targetPL1Watts)
+                || (livePL2 > 0 && livePL2 != decision.targetPL2Watts)
+            if bridge.isAvailable() && needsPPTWrite {
+                do {
+                    try bridge.setCPUPowerLimits(
+                        pl1SPLWatts: decision.targetPL1Watts,
+                        pl2SPPTWatts: decision.targetPL2Watts,
+                        persist: false
+                    )
+                    lastAppliedPL1 = decision.targetPL1Watts
+                    lastAppliedPL2 = decision.targetPL2Watts
+                } catch {
+                    AsusCtlDaemonMain.log("SmartMode setCPUPowerLimits error: \(error.localizedDescription)")
+                }
+            }
+
+            if settings.smartControlGPUBoost && boostState.filePresent && hasPrivilege {
+                if boostState.enabled != decision.targetGPUBoost {
+                    if boostCtrl.setBoostEnabled(decision.targetGPUBoost) {
+                        AsusCtlDaemonMain.log("SmartMode GPU boost -> \(decision.targetGPUBoost ? "ON" : "OFF")")
+                    }
+                }
+            }
+
+            if settings.smartControlLowPowerMode && hasPrivilege {
+                if cachedLowPowerMode != decision.targetLowPowerMode {
+                    if lowPowerCtrl.setLowPowerMode(decision.targetLowPowerMode) {
+                        cachedLowPowerMode = decision.targetLowPowerMode
+                        lastLowPowerSampleTime = now
+                        AsusCtlDaemonMain.log("SmartMode lowpowermode -> \(decision.targetLowPowerMode ? "1" : "0")")
+                    }
+                }
+            }
+
+            if let targetHz = decision.targetRefreshRateHz, currentHz != targetHz {
+                if displayCtrl.setRefreshRate(targetHz: targetHz) {
+                    AsusCtlDaemonMain.log("SmartMode display refresh -> \(targetHz)Hz")
+                }
+            }
+
+            if settings.smartControlKeyboardOnBattery {
+                if decision.targetKeyboardDimOnBattery && !keyboardDimmedBySmart && settings.keyboardBrightness != .off {
+                    _ = try? bridge.setKeyboardBrightness(.off)
+                    keyboardDimmedBySmart = true
+                } else if !decision.targetKeyboardDimOnBattery && keyboardDimmedBySmart {
+                    _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                    keyboardDimmedBySmart = false
+                }
+            } else if keyboardDimmedBySmart {
+                _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                keyboardDimmedBySmart = false
+            }
+
+            if tierChanged {
+                AsusCtlDaemonMain.log("SmartMode tier -> \(decision.tier.rawValue) (\(decision.targetThermalProfile.displayName), PL1=\(decision.targetPL1Watts)W/PL2=\(decision.targetPL2Watts)W, GPU=\(decision.targetGPUBoost), Hz=\(decision.targetRefreshRateHz.map(String.init) ?? "keep")) | \(decision.reason)")
+            }
+            lastTier = decision.tier
+
+            let updatedBoost = boostCtrl.readState()
+            let updatedHz = displayCtrl.currentRefreshRateHz()
+            SmartStateStore.shared.saveIfMeaningfullyChanged(
+                SmartModeRuntimeState(
+                    smartModeEnabled: true,
+                    activeTier: decision.tier,
+                    reason: decision.reason,
+                    gpuBoostFilePresent: updatedBoost.filePresent,
+                    gpuBoostEnabled: updatedBoost.enabled,
+                    privilegeHelperInstalled: hasPrivilege,
+                    currentRefreshHz: updatedHz,
+                    lowPowerModeEnabled: cachedLowPowerMode,
+                    appliedProfile: decision.targetThermalProfile,
+                    appliedPL1Watts: decision.targetPL1Watts,
+                    appliedPL2Watts: decision.targetPL2Watts,
+                    cpuLoadPercent: cpuLoad,
+                    frontmostAppName: front.name,
+                    updatedAtISO8601: iso
+                )
+            )
+        }
+    }
+
+    static func handlePowerSourceChange(onAC: Bool, smartCoordinator: SmartModeCoordinator) {
         let s = SettingsStore.shared.load()
+        if s.smartModeEnabled {
+            log("Power source changed: \(onAC ? "AC Connected" : "On Battery") — triggering SmartMode evaluation.")
+            smartCoordinator.evaluateAndApply(force: true)
+            return
+        }
         let bridge = AsusBridgeClient()
         log("Power source changed: \(onAC ? "AC Connected" : "On Battery")")
         if s.autoSwitchProfileOnPowerChange {
@@ -74,14 +269,17 @@ struct AsusCtlDaemonMain {
         let host = inspector.inspectHostIdentity()
         let brightnessCtrl = DisplayBrightnessController()
         let lightingCtrl = TufKeyboardLightingController()
+        let smartCoordinator = SmartModeCoordinator()
 
         log("Starting ASUS Control Daemon (asusctld v0.4.1) for \(host.boardProduct)...")
         ensureKextLoadedIfRoot()
 
         // Restore persisted hardware state on startup
         SettingsStore.shared.applySavedSettingsToHardware()
+        Thread.sleep(forTimeInterval: 0.15)
+        smartCoordinator.evaluateAndApply(force: true)
         let initialSettings = SettingsStore.shared.load()
-        log("Restored saved settings: ChargeLimit=\(initialSettings.batteryChargeLimitPercent)%, Profile=\(initialSettings.thermalProfile.displayName), RGB=\(initialSettings.rgbMode.displayName)")
+        log("Restored saved settings: ChargeLimit=\(initialSettings.batteryChargeLimitPercent)%, SmartMode=\(initialSettings.smartModeEnabled), Profile=\(initialSettings.thermalProfile.displayName), RGB=\(initialSettings.rgbMode.displayName)")
 
         if runOnce {
             log("Completed --once initialization check.")
@@ -101,6 +299,7 @@ struct AsusCtlDaemonMain {
             guard s.restoreOnWake else { return }
             log("System woke from sleep — restoring \(host.boardProduct) hardware settings...")
             SettingsStore.shared.applySavedSettingsToHardware()
+            smartCoordinator.evaluateAndApply(force: true)
         }
 
         // --------------------------------------------------------------------
@@ -112,11 +311,11 @@ struct AsusCtlDaemonMain {
             lastOnAC: initialOnAC,
             lastAutoSwitch: initialSettings.autoSwitchProfileOnPowerChange
         )
-        let powerBox = Unmanaged.passRetained(EventBox { [inspector, powerState] in
+        let powerBox = Unmanaged.passRetained(EventBox { [inspector, powerState, smartCoordinator] in
             let onAC = inspector.inspectBattery().externalConnected
             guard onAC != powerState.lastOnAC else { return }
             powerState.lastOnAC = onAC
-            handlePowerSourceChange(onAC: onAC)
+            handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator)
         }).toOpaque()
         if let powerSource = IOPSNotificationCreateRunLoopSource({ refcon in
             guard let refcon else { return }
@@ -135,15 +334,20 @@ struct AsusCtlDaemonMain {
         // switches (prevents infinite notification/WMI write loops).
         // --------------------------------------------------------------------
         let ipcRelay = SettingsChangeRelay(ignoreSelf: true)
-        ipcRelay.rebind { [inspector, powerState] in
+        ipcRelay.rebind { [inspector, powerState, smartCoordinator] in
             let s = SettingsStore.shared.load()
-            log("Settings changed externally (org.asuscontrol.settingsChanged): ChargeLimit=\(s.batteryChargeLimitPercent)%, Profile=\(s.thermalProfile.displayName), AutoSwitch=\(s.autoSwitchProfileOnPowerChange)")
+            log("Settings changed externally (org.asuscontrol.settingsChanged): ChargeLimit=\(s.batteryChargeLimitPercent)%, SmartMode=\(s.smartModeEnabled), Profile=\(s.thermalProfile.displayName)")
             let onAC = inspector.inspectBattery().externalConnected
             powerState.lastOnAC = onAC
             let autoJustEnabled = !powerState.lastAutoSwitch && s.autoSwitchProfileOnPowerChange
             powerState.lastAutoSwitch = s.autoSwitchProfileOnPowerChange
-            if autoJustEnabled || (!onAC && s.thermalProfile == .turbo) {
-                handlePowerSourceChange(onAC: onAC)
+            if s.smartModeEnabled {
+                smartCoordinator.evaluateAndApply(force: true)
+            } else if autoJustEnabled || (!onAC && s.thermalProfile == .turbo) {
+                smartCoordinator.resetEngine()
+                handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator)
+            } else {
+                smartCoordinator.evaluateAndApply(force: false)
             }
         }
         DistributedNotificationCenter.default().addObserver(
@@ -182,12 +386,13 @@ struct AsusCtlDaemonMain {
                         log("Cycled TUF RGB mode via Fn+F4 -> \(mode.displayName)")
                     }
                 case 0xAE:
-                    let s = SettingsStore.shared.load()
+                    let s = SettingsStore.shared.update { $0.smartModeEnabled = false }
                     let order: [ThermalProfile] = onAC ? [.silent, .balanced, .turbo] : [.silent, .balanced]
                     let idx = order.firstIndex(of: s.thermalProfile) ?? 0
                     let next = order[(idx + 1) % order.count]
-                    _ = try? bridge.setThermalProfile(next)
-                    log("Cycled thermal profile via Fn+F5 -> \(next.displayName)")
+                    _ = try? bridge.applyFullThermalProfile(next)
+                    smartCoordinator.evaluateAndApply(force: false)
+                    log("Cycled thermal profile via Fn+F5 -> \(next.displayName) (SmartMode paused)")
                 default:
                     break
                 }
@@ -196,6 +401,12 @@ struct AsusCtlDaemonMain {
         } else {
             log("AsusBridge not live in-kernel; hotkey poll disabled (zero idle CPU wakeups).")
         }
+
+        // Smart Mode 4-second adaptive regulation loop (lightweight telemetry, writes only on state transitions)
+        let smartTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
+            smartCoordinator.evaluateAndApply(force: false)
+        }
+        RunLoop.main.add(smartTimer, forMode: .common)
 
         RunLoop.main.run()
     }

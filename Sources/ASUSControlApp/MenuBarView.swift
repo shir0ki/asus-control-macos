@@ -69,6 +69,35 @@ public struct MenuBarView: View {
                 )
             }
 
+            // Compact Resource Utilization Strip (CPU / RTX 4060 / RAM / Network)
+            HStack(spacing: 6) {
+                let res = viewModel.resourceSnapshot
+                resourceMiniCard(
+                    title: "CPU",
+                    value: String(format: "%.0f%%", res.cpu.totalPercent),
+                    progress: res.cpu.totalPercent / 100.0,
+                    color: res.cpu.totalPercent >= 70 ? .red : .orange
+                )
+                resourceMiniCard(
+                    title: "4060",
+                    value: res.gpu.coreUtilizationPercent.map { "\($0)%\(res.gpu.temperatureCelsius.map { "·\($0)°" } ?? "")" } ?? "--",
+                    progress: Double(res.gpu.coreUtilizationPercent ?? 0) / 100.0,
+                    color: .purple
+                )
+                resourceMiniCard(
+                    title: "内存",
+                    value: String(format: "%.1f/%.0fG", res.memory.usedGB, res.memory.totalGB),
+                    progress: res.memory.usedPercent / 100.0,
+                    color: res.memory.usedPercent >= 85 ? .red : .cyan
+                )
+                resourceMiniCard(
+                    title: "网速↓",
+                    value: formatRateCompact(res.network.rxBytesPerSec),
+                    progress: min(1.0, res.network.rxBytesPerSec / 10_485_760.0),
+                    color: .green
+                )
+            }
+
             // Thermal Profile Selector + Smart Mode Toggle
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
@@ -357,5 +386,34 @@ public struct MenuBarView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
         )
+    }
+
+    private func resourceMiniCard(title: String, value: String, progress: Double, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            ProgressView(value: min(1.0, max(0.0, progress)))
+                .progressViewStyle(.linear)
+                .tint(color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(6)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.secondary.opacity(0.18), lineWidth: 1))
+    }
+
+    private func formatRateCompact(_ bytesPerSec: Double) -> String {
+        if bytesPerSec >= 1_048_576 {
+            return String(format: "%.1fM/s", bytesPerSec / 1_048_576)
+        } else if bytesPerSec >= 1024 {
+            return String(format: "%.0fK/s", bytesPerSec / 1024)
+        }
+        return "0K/s"
     }
 }

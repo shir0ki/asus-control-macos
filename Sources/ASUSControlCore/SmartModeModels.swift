@@ -60,6 +60,7 @@ public struct SmartModeDecision: Equatable, Sendable {
     public var targetLowPowerMode: Bool
     public var targetRefreshRateHz: Int?
     public var targetKeyboardDimOnBattery: Bool
+    public var targetUseUltraQuietFanCurve: Bool
     public var reason: String
 
     public init(
@@ -71,6 +72,7 @@ public struct SmartModeDecision: Equatable, Sendable {
         targetLowPowerMode: Bool,
         targetRefreshRateHz: Int?,
         targetKeyboardDimOnBattery: Bool,
+        targetUseUltraQuietFanCurve: Bool = false,
         reason: String
     ) {
         self.tier = tier
@@ -81,6 +83,7 @@ public struct SmartModeDecision: Equatable, Sendable {
         self.targetLowPowerMode = targetLowPowerMode
         self.targetRefreshRateHz = targetRefreshRateHz
         self.targetKeyboardDimOnBattery = targetKeyboardDimOnBattery
+        self.targetUseUltraQuietFanCurve = targetUseUltraQuietFanCurve
         self.reason = reason
     }
 }
@@ -191,6 +194,11 @@ public final class SmartStateStore: @unchecked Sendable {
 /// Pure deterministic policy engine for Windows-like Smart Power/Thermal/GPU regulation.
 /// Encapsulates hysteresis, anti-flap boost cooldown, and thermal throttling so it can be unit-tested cleanly.
 public final class SmartModePolicyEngine: @unchecked Sendable {
+    public static let ultraQuietCPUTemps: [UInt8]  = [48, 56, 64, 68, 72, 76, 81, 86]
+    public static let ultraQuietCPUDuties: [UInt8] = [0,  2,  6,  10, 15, 22, 34, 52]
+    public static let ultraQuietGPUTemps: [UInt8]  = [46, 54, 62, 66, 70, 75, 80, 85]
+    public static let ultraQuietGPUDuties: [UInt8] = [0,  2,  5,  9,  14, 21, 33, 50]
+
     public static let defaultHeavyAppKeywords: [String] = [
         "steam_osx",
         "crossover",
@@ -324,6 +332,7 @@ public final class SmartModePolicyEngine: @unchecked Sendable {
                 targetLowPowerMode: true,
                 targetRefreshRateHz: refreshTarget,
                 targetKeyboardDimOnBattery: true,
+                targetUseUltraQuietFanCurve: settings.smartQuietFanCurveEnabled,
                 reason: "电池供电：启用静音低功耗档（\(pl1)W/\(pl2)W）、关闭 GPU 强制 Boost\(refreshTarget == 60 ? "、60Hz 省电" : "")"
             )
         }
@@ -388,6 +397,7 @@ public final class SmartModePolicyEngine: @unchecked Sendable {
             targetLowPowerMode: false,
             targetRefreshRateHz: quietRefresh,
             targetKeyboardDimOnBattery: false,
+            targetUseUltraQuietFanCurve: settings.smartQuietFanCurveEnabled,
             reason: "插电轻载桌面：启用静音风扇曲线 + 温和功耗墙（\(quietPL1)W/\(quietPL2)W）并关闭 GPU 空载锁频"
         )
     }

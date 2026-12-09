@@ -184,6 +184,12 @@ struct AsusCtlMain {
         let hzLive = DisplayRefreshController().currentRefreshRateHz()
         let privOK = NullMothBoostController().hasPasswordlessPrivilege()
         let boostStr = boostLive.filePresent ? (boostLive.enabled == true ? "ON" : (boostLive.enabled == false ? "OFF" : "UNKNOWN")) : "N/A"
+        let resMon = SystemResourceMonitor()
+        _ = resMon.sampleCPU()
+        Thread.sleep(forTimeInterval: 0.15)
+        let res = resMon.sample(includeTopProcesses: false)
+        let gpuStr = res.gpu.coreUtilizationPercent.map { "\($0)% Core / \(res.gpu.memoryUtilizationPercent.map { "\($0)%" } ?? "?") VRAM / \(res.gpu.temperatureCelsius.map { "\($0)°C" } ?? "?")" } ?? "N/A"
+        print("  Live Resources   : CPU \(String(format: "%.1f%%", res.cpu.totalPercent)) | GPU [\(gpuStr)] | RAM \(String(format: "%.1f/%.0f GB (%.0f%%)", res.memory.usedGB, res.memory.totalGB, res.memory.usedPercent))")
         print("  Smart Regulation : \(settings.smartModeEnabled ? "ON (\(smartState.activeTier.rawValue))" : "OFF") | GPU Boost: \(boostStr) | Refresh: \(hzLive.map { "\($0)Hz" } ?? "?") | Privilege: \(privOK ? "Authorized" : "Not Authorized")")
         if settings.smartModeEnabled && !smartState.reason.isEmpty {
             print("  Smart Reason     : \(smartState.reason)")

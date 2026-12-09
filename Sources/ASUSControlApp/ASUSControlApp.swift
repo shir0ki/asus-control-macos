@@ -21,10 +21,23 @@ struct ASUSControlApp: App {
             MenuBarView(viewModel: viewModel)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "fanblades.fill")
-                Text("\(viewModel.bridgeSnapshot?.cpuTempCelsius ?? 68)°C")
+                Image(systemName: viewModel.settings.smartModeEnabled ? "sparkles" : "fanblades.fill")
+                Text(menuBarLabelText)
+                    .monospacedDigit()
             }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private var menuBarLabelText: String {
+        let temp = viewModel.bridgeSnapshot?.cpuTempCelsius ?? 0
+        guard viewModel.settings.menuBarShowResourceMetrics else {
+            return "\(temp)°C"
+        }
+        let cpuPct = Int(viewModel.resourceSnapshot.cpu.totalPercent.rounded())
+        if let gpuPct = viewModel.resourceSnapshot.gpu.coreUtilizationPercent {
+            return "\(temp)°C · C\(cpuPct)% · G\(gpuPct)%"
+        }
+        return "\(temp)°C · CPU \(cpuPct)%"
     }
 }

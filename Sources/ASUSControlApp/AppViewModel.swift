@@ -21,6 +21,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var gpuBoostFilePresent: Bool = false
     @Published public var privilegeAuthorized: Bool = false
     @Published public var newHeavyAppKeyword: String = ""
+    @Published public var resourceSnapshot: SystemResourceSnapshot = SystemResourceSnapshot()
 
     // Editable 8-point curves in UI
     @Published public var editCPUTemps: [Double] = [50, 56, 62, 66, 70, 74, 78, 82]
@@ -38,6 +39,7 @@ public final class AppViewModel: ObservableObject {
     private let lightingCtrl = TufKeyboardLightingController()
     private let displayRefreshCtrl = DisplayRefreshController()
     private let boostCtrl = NullMothBoostController()
+    private let resourceMonitor = SystemResourceMonitor()
     private let workerQueue = DispatchQueue(label: "org.asuscontrol.app.worker", qos: .userInitiated)
     private var refreshTimer: Timer?
     private var isRefreshing = false
@@ -75,6 +77,7 @@ public final class AppViewModel: ObservableObject {
         self.gpuBoostFilePresent = bState.filePresent
         self.gpuBoostEnabled = bState.enabled
         self.privilegeAuthorized = NullMothBoostController().hasPasswordlessPrivilege()
+        self.resourceSnapshot = resourceMonitor.sample(includeTopProcesses: false)
         self.statusBannerMessage = "\(initialSnap.host.systemProduct) — 就绪"
 
         // Live IPC: coalesce external updates from asusctl / asusctld on main queue.
@@ -122,6 +125,7 @@ public final class AppViewModel: ObservableObject {
         let brightnessCtrl = self.brightnessCtrl
         let displayRefreshCtrl = self.displayRefreshCtrl
         let boostCtrl = self.boostCtrl
+        let resourceMonitor = self.resourceMonitor
 
         workerQueue.async { [weak self] in
             let snap = matrix.captureSnapshot()
@@ -135,6 +139,7 @@ public final class AppViewModel: ObservableObject {
             let supHz = displayRefreshCtrl.supportedRefreshRatesHz()
             let bState = boostCtrl.readState()
             let privOK = boostCtrl.hasPasswordlessPrivilege()
+            let resSnap = resourceMonitor.sample(includeTopProcesses: true)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -150,6 +155,7 @@ public final class AppViewModel: ObservableObject {
                 self.gpuBoostFilePresent = bState.filePresent
                 self.gpuBoostEnabled = bState.enabled
                 self.privilegeAuthorized = privOK
+                self.resourceSnapshot = resSnap
 
                 self.isRefreshing = false
                 if self.pendingRefresh {
@@ -237,13 +243,17 @@ public final class AppViewModel: ObservableObject {
         gpuBoost: Bool? = nil,
         lowPowerMode: Bool? = nil,
         kbdBattery: Bool? = nil,
-        thermalGuard: Bool? = nil
+        thermalGuard: Bool? = nil,
+        quietFanCurve: Bool? = nil,
+        menuBarMetrics: Bool? = nil
     ) {
         self.settings = SettingsStore.shared.update {
             if let gpuBoost { $0.smartControlGPUBoost = gpuBoost }
             if let lowPowerMode { $0.smartControlLowPowerMode = lowPowerMode }
             if let kbdBattery { $0.smartControlKeyboardOnBattery = kbdBattery }
             if let thermalGuard { $0.smartThermalGuardEnabled = thermalGuard }
+            if let quietFanCurve { $0.smartQuietFanCurveEnabled = quietFanCurve }
+            if let menuBarMetrics { $0.menuBarShowResourceMetrics = menuBarMetrics }
         }
     }
 

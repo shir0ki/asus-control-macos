@@ -34,6 +34,8 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
     public var smartControlLowPowerMode: Bool
     public var smartControlKeyboardOnBattery: Bool
     public var smartThermalGuardEnabled: Bool
+    public var smartQuietFanCurveEnabled: Bool
+    public var menuBarShowResourceMetrics: Bool
     public var smartACQuietPL1Watts: Int
     public var smartACQuietPL2Watts: Int
     public var smartACBoostPL1Watts: Int
@@ -73,6 +75,8 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         smartControlLowPowerMode: Bool = true,
         smartControlKeyboardOnBattery: Bool = true,
         smartThermalGuardEnabled: Bool = true,
+        smartQuietFanCurveEnabled: Bool = true,
+        menuBarShowResourceMetrics: Bool = true,
         smartACQuietPL1Watts: Int = 35,
         smartACQuietPL2Watts: Int = 45,
         smartACBoostPL1Watts: Int = 65,
@@ -111,6 +115,8 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         self.smartControlLowPowerMode = smartControlLowPowerMode
         self.smartControlKeyboardOnBattery = smartControlKeyboardOnBattery
         self.smartThermalGuardEnabled = smartThermalGuardEnabled
+        self.smartQuietFanCurveEnabled = smartQuietFanCurveEnabled
+        self.menuBarShowResourceMetrics = menuBarShowResourceMetrics
         self.smartACQuietPL1Watts = smartACQuietPL1Watts
         self.smartACQuietPL2Watts = smartACQuietPL2Watts
         self.smartACBoostPL1Watts = smartACBoostPL1Watts
@@ -154,6 +160,8 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         self.smartControlLowPowerMode = try c.decodeIfPresent(Bool.self, forKey: .smartControlLowPowerMode) ?? d.smartControlLowPowerMode
         self.smartControlKeyboardOnBattery = try c.decodeIfPresent(Bool.self, forKey: .smartControlKeyboardOnBattery) ?? d.smartControlKeyboardOnBattery
         self.smartThermalGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartThermalGuardEnabled) ?? d.smartThermalGuardEnabled
+        self.smartQuietFanCurveEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartQuietFanCurveEnabled) ?? d.smartQuietFanCurveEnabled
+        self.menuBarShowResourceMetrics = try c.decodeIfPresent(Bool.self, forKey: .menuBarShowResourceMetrics) ?? d.menuBarShowResourceMetrics
         self.smartACQuietPL1Watts = try c.decodeIfPresent(Int.self, forKey: .smartACQuietPL1Watts) ?? d.smartACQuietPL1Watts
         self.smartACQuietPL2Watts = try c.decodeIfPresent(Int.self, forKey: .smartACQuietPL2Watts) ?? d.smartACQuietPL2Watts
         self.smartACBoostPL1Watts = try c.decodeIfPresent(Int.self, forKey: .smartACBoostPL1Watts) ?? d.smartACBoostPL1Watts

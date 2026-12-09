@@ -57,6 +57,7 @@ struct AsusCtlDaemonMain {
         private var lastTier: SmartTier?
         private var lastAppliedPL1: Int?
         private var lastAppliedPL2: Int?
+        private var appliedSmartFanCurve = false
         private var keyboardDimmedBySmart = false
         private var cachedLowPowerMode: Bool?
         private var lastLowPowerSampleTime: Date = .distantPast
@@ -66,6 +67,12 @@ struct AsusCtlDaemonMain {
             lastTier = nil
             lastAppliedPL1 = nil
             lastAppliedPL2 = nil
+            if appliedSmartFanCurve {
+                _ = try? bridge.resetFanCurveToAuto(fanIndex: 0, persist: false)
+                Thread.sleep(forTimeInterval: 0.15)
+                _ = try? bridge.resetFanCurveToAuto(fanIndex: 1, persist: false)
+                appliedSmartFanCurve = false
+            }
         }
 
         func evaluateAndApply(force: Bool = false) {
@@ -96,6 +103,12 @@ struct AsusCtlDaemonMain {
                 if keyboardDimmedBySmart {
                     _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
                     keyboardDimmedBySmart = false
+                }
+                if appliedSmartFanCurve {
+                    _ = try? bridge.resetFanCurveToAuto(fanIndex: 0, persist: false)
+                    Thread.sleep(forTimeInterval: 0.15)
+                    _ = try? bridge.resetFanCurveToAuto(fanIndex: 1, persist: false)
+                    appliedSmartFanCurve = false
                 }
                 engine.reset()
                 lastTier = nil
@@ -166,6 +179,38 @@ struct AsusCtlDaemonMain {
                     lastAppliedPL2 = decision.targetPL2Watts
                 } catch {
                     AsusCtlDaemonMain.log("SmartMode setCPUPowerLimits error: \(error.localizedDescription)")
+                }
+            }
+
+            if bridge.isAvailable() {
+                if decision.targetUseUltraQuietFanCurve {
+                    if didApplyProfile || !appliedSmartFanCurve || (snap?.customFanActive ?? 0) == 0 {
+                        Thread.sleep(forTimeInterval: 0.15)
+                        do {
+                            try bridge.writeCustomFanCurve(
+                                fanIndex: 0,
+                                temperatures: SmartModePolicyEngine.ultraQuietCPUTemps,
+                                dutiesPercent: SmartModePolicyEngine.ultraQuietCPUDuties,
+                                persist: false
+                            )
+                            Thread.sleep(forTimeInterval: 0.15)
+                            try bridge.writeCustomFanCurve(
+                                fanIndex: 1,
+                                temperatures: SmartModePolicyEngine.ultraQuietGPUTemps,
+                                dutiesPercent: SmartModePolicyEngine.ultraQuietGPUDuties,
+                                persist: false
+                            )
+                            appliedSmartFanCurve = true
+                        } catch {
+                            AsusCtlDaemonMain.log("SmartMode quiet fan curve error: \(error.localizedDescription)")
+                        }
+                    }
+                } else if appliedSmartFanCurve {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    _ = try? bridge.resetFanCurveToAuto(fanIndex: 0, persist: false)
+                    Thread.sleep(forTimeInterval: 0.15)
+                    _ = try? bridge.resetFanCurveToAuto(fanIndex: 1, persist: false)
+                    appliedSmartFanCurve = false
                 }
             }
 

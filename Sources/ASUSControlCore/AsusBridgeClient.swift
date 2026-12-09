@@ -584,7 +584,7 @@ public struct AsusBridgeClient: Sendable {
 
     /// Writes a custom 8-point fan curve for `fanIndex` (0 = CPU, 1 = GPU).
     /// Validates monotonic temperatures (20..105 °C) and monotonic duties (0..100%, top point >= 40%).
-    public func writeCustomFanCurve(fanIndex: Int, temperatures: [UInt8], dutiesPercent: [UInt8]) throws {
+    public func writeCustomFanCurve(fanIndex: Int, temperatures: [UInt8], dutiesPercent: [UInt8], persist: Bool = true) throws {
         guard (0...1).contains(fanIndex) else {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnBadArgument),
                           userInfo: [NSLocalizedDescriptionKey: "fanIndex must be 0 (CPU) or 1 (GPU)."])
@@ -624,20 +624,22 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        SettingsStore.shared.update {
-            if fanIndex == 0 {
-                $0.customCPUFanTemps = temperatures
-                $0.customCPUFanDuties = dutiesPercent
-            } else {
-                $0.customGPUFanTemps = temperatures
-                $0.customGPUFanDuties = dutiesPercent
+        if persist {
+            SettingsStore.shared.update {
+                if fanIndex == 0 {
+                    $0.customCPUFanTemps = temperatures
+                    $0.customCPUFanDuties = dutiesPercent
+                } else {
+                    $0.customGPUFanTemps = temperatures
+                    $0.customGPUFanDuties = dutiesPercent
+                }
+                $0.customFanCurveEnabled = true
             }
-            $0.customFanCurveEnabled = true
         }
     }
 
     /// Resets CPU and/or GPU fan curves back to automatic firmware control (`EC0.FMAE = 0`).
-    public func resetFanCurveToAuto(fanIndex: Int) throws {
+    public func resetFanCurveToAuto(fanIndex: Int, persist: Bool = true) throws {
         guard (0...1).contains(fanIndex) else {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnBadArgument),
                           userInfo: [NSLocalizedDescriptionKey: "fanIndex must be 0 (CPU) or 1 (GPU)."])
@@ -667,8 +669,10 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        SettingsStore.shared.update {
-            $0.customFanCurveEnabled = false
+        if persist {
+            SettingsStore.shared.update {
+                $0.customFanCurveEnabled = false
+            }
         }
     }
 

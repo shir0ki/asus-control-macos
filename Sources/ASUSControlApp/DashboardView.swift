@@ -145,6 +145,72 @@ public struct DashboardView: View {
                 )
             }
 
+            // Live Resource Monitor (Windows Armoury Crate / Task Manager style)
+            let res = viewModel.resourceSnapshot
+            GroupBox("系统实时资源监控") {
+                VStack(alignment: .leading, spacing: 14) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+                        resourceDetailCard(
+                            title: "CPU 总占用",
+                            value: String(format: "%.1f%%", res.cpu.totalPercent),
+                            subtitle: String(format: "用户 %.0f%% · 内核 %.0f%%", res.cpu.userPercent, res.cpu.systemPercent),
+                            progress: res.cpu.totalPercent / 100.0,
+                            accent: res.cpu.totalPercent >= 75 ? .red : .orange
+                        )
+                        resourceDetailCard(
+                            title: "RTX 4060 显卡",
+                            value: res.gpu.coreUtilizationPercent.map { "\($0)%" } ?? "--",
+                            subtitle: "显存 \(res.gpu.memoryUtilizationPercent.map { "\($0)%" } ?? "-") / \(res.gpu.vramTotalMB ?? 8188)MB · \(res.gpu.temperatureCelsius.map { "\($0)°C" } ?? "--")",
+                            progress: Double(res.gpu.coreUtilizationPercent ?? 0) / 100.0,
+                            accent: .purple
+                        )
+                        resourceDetailCard(
+                            title: "内存 (RAM)",
+                            value: String(format: "%.1f / %.0f GB", res.memory.usedGB, res.memory.totalGB),
+                            subtitle: String(format: "%.0f%% 已用 · 压缩 %.1fG · Swap %.0fM", res.memory.usedPercent, res.memory.compressedGB, res.memory.swapUsedMB),
+                            progress: res.memory.usedPercent / 100.0,
+                            accent: res.memory.usedPercent >= 85 ? .red : .cyan
+                        )
+                        resourceDetailCard(
+                            title: "网络吞吐",
+                            value: "↓ \(formatNetworkRate(res.network.rxBytesPerSec))",
+                            subtitle: "↑ \(formatNetworkRate(res.network.txBytesPerSec)) · 解码 \(res.gpu.videoDecodePercent.map { "\($0)%" } ?? "0%")",
+                            progress: min(1.0, res.network.rxBytesPerSec / 20_971_520.0),
+                            accent: .green
+                        )
+                    }
+
+                    if !res.topProcesses.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("高资源占用进程（Top 5）")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            ForEach(res.topProcesses) { proc in
+                                HStack {
+                                    Text(proc.name)
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                    Text("PID \(proc.pid)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(String(format: "%.0f MB", proc.rssMB))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 68, alignment: .trailing)
+                                    Text(String(format: "%.1f%% CPU", proc.cpuPercent))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(proc.cpuPercent >= 30 ? .orange : .primary)
+                                        .frame(width: 82, alignment: .trailing)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+            }
+
             // Host Hardware Summary
             GroupBox("本机硬件与显示路由（\(viewModel.snapshot.host.boardProduct)）") {
                 let dgpu = viewModel.snapshot.gpus.first(where: { $0.isDrivingInternalDisplay }) ?? viewModel.snapshot.gpus.first(where: { $0.vendorID == 0x10DE })
@@ -331,6 +397,14 @@ public struct DashboardView: View {
                         Toggle("高温降功保护（≥ \(viewModel.settings.smartThermalThrottleTempC)°C 自动降功，≤ \(viewModel.settings.smartThermalRecoverTempC)°C 恢复）", isOn: Binding(
                             get: { viewModel.settings.smartThermalGuardEnabled },
                             set: { viewModel.setSmartControlFlags(thermalGuard: $0) }
+                        ))
+                        Toggle("轻载/电池智能档启用超静音风扇曲线（重载或高温自动恢复固件控制）", isOn: Binding(
+                            get: { viewModel.settings.smartQuietFanCurveEnabled },
+                            set: { viewModel.setSmartControlFlags(quietFanCurve: $0) }
+                        ))
+                        Toggle("顶部状态栏显示实时 CPU / GPU 占用率", isOn: Binding(
+                            get: { viewModel.settings.menuBarShowResourceMetrics },
+                            set: { viewModel.setSmartControlFlags(menuBarMetrics: $0) }
                         ))
                     }
                     .font(.caption)
@@ -892,6 +966,38 @@ public struct DashboardView: View {
                 .foregroundStyle(.secondary)
             Divider()
         }
+    }
+
+    private func resourceDetailCard(title: String, value: String, subtitle: String, progress: Double, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.title3.bold().monospacedDigit())
+                .foregroundStyle(.primary)
+            ProgressView(value: min(1.0, max(0.0, progress)))
+                .progressViewStyle(.linear)
+                .tint(accent)
+            Text(subtitle)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.18), lineWidth: 1))
+    }
+
+    private func formatNetworkRate(_ bytesPerSec: Double) -> String {
+        if bytesPerSec >= 1_048_576 {
+            return String(format: "%.1f MB/s", bytesPerSec / 1_048_576)
+        } else if bytesPerSec >= 1024 {
+            return String(format: "%.0f KB/s", bytesPerSec / 1024)
+        }
+        return String(format: "%.0f B/s", bytesPerSec)
     }
 
     private func metricCard(title: String, value: String, subtitle: String, icon: String, accent: Color) -> some View {

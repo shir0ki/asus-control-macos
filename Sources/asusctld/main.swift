@@ -44,6 +44,107 @@ struct AsusCtlDaemonMain {
         }
     }
 
+    /// Drives software-timed Breathing / Color Cycle / Strobe effects over HID LampArray
+    /// ONLY while `mode != .staticColor` and `effectiveBrightness != .off` (zero CPU in Static/Off).
+    final class KeyboardRGBAnimator: @unchecked Sendable {
+        private let lamp = HIDLampArrayController()
+        private let available: Bool
+        private var timer: Timer?
+        private var phase: Double = 0
+        private var settings: ASUSControlSettings = SettingsStore.shared.load()
+        private var forcedOff: Bool = false
+        private var lastStaticSignature: String = ""
+
+        init() {
+            self.available = lamp.isAvailable()
+        }
+
+        func sync(settings: ASUSControlSettings, forcedOff: Bool) {
+            self.settings = settings
+            self.forcedOff = forcedOff
+            guard available else { return }
+
+            let effectiveLevel: KeyboardBrightnessLevel = forcedOff ? .off : settings.keyboardBrightness
+            if effectiveLevel == .off || settings.rgbMode == .staticColor {
+                timer?.invalidate()
+                timer = nil
+                let sig = "\(effectiveLevel.rawValue)-\(settings.rgbMode.rawValue)-\(settings.rgbRed)-\(settings.rgbGreen)-\(settings.rgbBlue)"
+                if sig != lastStaticSignature {
+                    lastStaticSignature = sig
+                    _ = lamp.applyFrame(
+                        red: settings.rgbRed,
+                        green: settings.rgbGreen,
+                        blue: settings.rgbBlue,
+                        intensity: HIDLampArrayController.intensityByte(for: effectiveLevel)
+                    )
+                }
+                return
+            }
+            lastStaticSignature = ""
+
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+                    self?.tick()
+                }
+                if let timer {
+                    RunLoop.main.add(timer, forMode: .common)
+                }
+            }
+        }
+
+        private func tick() {
+            let effectiveLevel: KeyboardBrightnessLevel = forcedOff ? .off : settings.keyboardBrightness
+            let maxIntensity = Double(HIDLampArrayController.intensityByte(for: effectiveLevel))
+            guard effectiveLevel != .off, maxIntensity > 0 else {
+                timer?.invalidate()
+                timer = nil
+                return
+            }
+
+            let dt = 0.06
+            let period: Double = {
+                switch settings.rgbSpeed {
+                case .slow:   return 4.8
+                case .medium: return 2.4
+                case .fast:   return 1.1
+                }
+            }()
+            phase = (phase + dt / period).truncatingRemainder(dividingBy: 1.0)
+
+            switch settings.rgbMode {
+            case .staticColor:
+                timer?.invalidate()
+                timer = nil
+            case .breathe:
+                let wave = 0.10 + 0.90 * (0.5 - 0.5 * cos(phase * 2.0 * .pi))
+                let inten = UInt8(clamping: Int((maxIntensity * wave).rounded()))
+                _ = lamp.applyFrame(red: settings.rgbRed, green: settings.rgbGreen, blue: settings.rgbBlue, intensity: inten)
+            case .colorCycle:
+                let (r, g, b) = hsvToRGB(h: phase * 360.0)
+                _ = lamp.applyFrame(red: r, green: g, blue: b, intensity: UInt8(clamping: Int(maxIntensity)))
+            case .strobe:
+                let on = phase < 0.35
+                let inten: UInt8 = on ? UInt8(clamping: Int(maxIntensity)) : 0
+                _ = lamp.applyFrame(red: settings.rgbRed, green: settings.rgbGreen, blue: settings.rgbBlue, intensity: inten)
+            }
+        }
+
+        private func hsvToRGB(h: Double) -> (UInt8, UInt8, UInt8) {
+            let c = 1.0
+            let x = 1.0 - abs((h / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0)
+            let (rf, gf, bf): (Double, Double, Double)
+            switch h {
+            case 0..<60:    (rf, gf, bf) = (c, x, 0)
+            case 60..<120:  (rf, gf, bf) = (x, c, 0)
+            case 120..<180: (rf, gf, bf) = (0, c, x)
+            case 180..<240: (rf, gf, bf) = (0, x, c)
+            case 240..<300: (rf, gf, bf) = (x, 0, c)
+            default:        (rf, gf, bf) = (c, 0, x)
+            }
+            return (UInt8((rf * 255).rounded()), UInt8((gf * 255).rounded()), UInt8((bf * 255).rounded()))
+        }
+    }
+
     final class SmartModeCoordinator: @unchecked Sendable {
         private let bridge = AsusBridgeClient()
         private let inspector = IORegistryInspector()
@@ -58,7 +159,8 @@ struct AsusCtlDaemonMain {
         private var lastAppliedPL1: Int?
         private var lastAppliedPL2: Int?
         private var appliedSmartFanCurve = false
-        private var keyboardDimmedBySmart = false
+        var keyboardDimmedBySmart = false
+        private let lightingCtrl = TufKeyboardLightingController()
         private var lastSmartOnAC: Bool?
         private var lastSmartControlLowPower: Bool?
         private var didSetLowPowerBySmart = false
@@ -110,7 +212,14 @@ struct AsusCtlDaemonMain {
 
             guard settings.smartModeEnabled else {
                 if keyboardDimmedBySmart {
-                    _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                    lightingCtrl.applyHardwareOnly(
+                        red: settings.rgbRed,
+                        green: settings.rgbGreen,
+                        blue: settings.rgbBlue,
+                        brightness: settings.keyboardBrightness,
+                        mode: settings.rgbMode,
+                        speed: settings.rgbSpeed
+                    )
                     keyboardDimmedBySmart = false
                 }
                 if appliedSmartFanCurve {
@@ -277,14 +386,35 @@ struct AsusCtlDaemonMain {
 
             if settings.smartControlKeyboardOnBattery {
                 if decision.targetKeyboardDimOnBattery && !keyboardDimmedBySmart && settings.keyboardBrightness != .off {
-                    _ = try? bridge.setKeyboardBrightness(.off)
+                    lightingCtrl.applyHardwareOnly(
+                        red: settings.rgbRed,
+                        green: settings.rgbGreen,
+                        blue: settings.rgbBlue,
+                        brightness: .off,
+                        mode: settings.rgbMode,
+                        speed: settings.rgbSpeed
+                    )
                     keyboardDimmedBySmart = true
                 } else if !decision.targetKeyboardDimOnBattery && keyboardDimmedBySmart {
-                    _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                    lightingCtrl.applyHardwareOnly(
+                        red: settings.rgbRed,
+                        green: settings.rgbGreen,
+                        blue: settings.rgbBlue,
+                        brightness: settings.keyboardBrightness,
+                        mode: settings.rgbMode,
+                        speed: settings.rgbSpeed
+                    )
                     keyboardDimmedBySmart = false
                 }
             } else if keyboardDimmedBySmart {
-                _ = try? bridge.setKeyboardBrightness(settings.keyboardBrightness)
+                lightingCtrl.applyHardwareOnly(
+                    red: settings.rgbRed,
+                    green: settings.rgbGreen,
+                    blue: settings.rgbBlue,
+                    brightness: settings.keyboardBrightness,
+                    mode: settings.rgbMode,
+                    speed: settings.rgbSpeed
+                )
                 keyboardDimmedBySmart = false
             }
 
@@ -352,6 +482,7 @@ struct AsusCtlDaemonMain {
         let brightnessCtrl = DisplayBrightnessController()
         let lightingCtrl = TufKeyboardLightingController()
         let smartCoordinator = SmartModeCoordinator()
+        let rgbAnimator = KeyboardRGBAnimator()
 
         log("Starting ASUS Control Daemon (asusctld v0.4.1) for \(host.boardProduct)...")
         ensureKextLoadedIfRoot()
@@ -361,6 +492,7 @@ struct AsusCtlDaemonMain {
         Thread.sleep(forTimeInterval: 0.15)
         smartCoordinator.evaluateAndApply(force: true)
         let initialSettings = SettingsStore.shared.load()
+        rgbAnimator.sync(settings: initialSettings, forcedOff: smartCoordinator.keyboardDimmedBySmart)
         log("Restored saved settings: ChargeLimit=\(initialSettings.batteryChargeLimitPercent)%, SmartMode=\(initialSettings.smartModeEnabled), Profile=\(initialSettings.thermalProfile.displayName), RGB=\(initialSettings.rgbMode.displayName)")
 
         if runOnce {
@@ -382,6 +514,7 @@ struct AsusCtlDaemonMain {
             log("System woke from sleep — restoring \(host.boardProduct) hardware settings...")
             SettingsStore.shared.applySavedSettingsToHardware()
             smartCoordinator.evaluateAndApply(force: true)
+            rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
         }
 
         // --------------------------------------------------------------------
@@ -416,7 +549,7 @@ struct AsusCtlDaemonMain {
         // switches (prevents infinite notification/WMI write loops).
         // --------------------------------------------------------------------
         let ipcRelay = SettingsChangeRelay(ignoreSelf: true)
-        ipcRelay.rebind { [inspector, powerState, smartCoordinator] in
+        ipcRelay.rebind { [inspector, powerState, smartCoordinator, rgbAnimator] in
             let s = SettingsStore.shared.load()
             log("Settings changed externally (org.asuscontrol.settingsChanged): ChargeLimit=\(s.batteryChargeLimitPercent)%, SmartMode=\(s.smartModeEnabled), Profile=\(s.thermalProfile.displayName)")
             let onAC = inspector.inspectBattery().externalConnected
@@ -430,6 +563,9 @@ struct AsusCtlDaemonMain {
                 handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator)
             } else {
                 smartCoordinator.evaluateAndApply(force: false)
+            }
+            DispatchQueue.main.async {
+                rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart)
             }
         }
         DistributedNotificationCenter.default().addObserver(
@@ -447,15 +583,27 @@ struct AsusCtlDaemonMain {
         // --------------------------------------------------------------------
         final class HotkeyLoopState: @unchecked Sendable {
             var lastHotkeySeq: UInt32
+            var lastCode: UInt32 = 0
+            var lastHandledAt: Date = .distantPast
             init(lastHotkeySeq: UInt32) { self.lastHotkeySeq = lastHotkeySeq }
         }
         let hotkeyState = HotkeyLoopState(lastHotkeySeq: (try? bridge.fetchSnapshot().hotkeySequence) ?? 0)
 
         if bridge.isKextLoaded() {
-            let hotkeyTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            let hotkeyTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
                 guard let snap = try? bridge.fetchSnapshot(), snap.hotkeySequence != hotkeyState.lastHotkeySeq else { return }
                 hotkeyState.lastHotkeySeq = snap.hotkeySequence
                 let code = snap.lastHotkeyCode
+                let now = Date()
+                // Debounce rapid ACPI repeat bursts for step-wise keyboard keys
+                if (code == 0xC4 || code == 0xC5 || code == 0xB3),
+                   hotkeyState.lastCode == code,
+                   now.timeIntervalSince(hotkeyState.lastHandledAt) < 0.35 {
+                    return
+                }
+                hotkeyState.lastCode = code
+                hotkeyState.lastHandledAt = now
+
                 let onAC = inspector.inspectBattery().externalConnected
                 log(String(format: "Received ACPI hotkey notification code 0x%02X (seq=%u)", code, snap.hotkeySequence))
                 switch code {
@@ -463,8 +611,14 @@ struct AsusCtlDaemonMain {
                     if let newBrt = try? brightnessCtrl.handleHotkeyEvent(code: code) {
                         log(String(format: "Adjusted display brightness via hotkey 0x%02X -> %.1f%%", code, newBrt))
                     }
+                case 0xC4, 0xC5:
+                    if let lvl = try? lightingCtrl.stepBrightness(up: code == 0xC4) {
+                        rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
+                        log("Adjusted keyboard backlight via Fn hotkey 0x\(String(format: "%02X", code)) -> \(lvl.displayName)")
+                    }
                 case 0xB3:
                     if let mode = try? lightingCtrl.cycleMode() {
+                        rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
                         log("Cycled TUF RGB mode via Fn+F4 -> \(mode.displayName)")
                     }
                 case 0xAE:
@@ -487,6 +641,7 @@ struct AsusCtlDaemonMain {
         // Smart Mode 4-second adaptive regulation loop (lightweight telemetry, writes only on state transitions)
         let smartTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
             smartCoordinator.evaluateAndApply(force: false)
+            rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
         }
         RunLoop.main.add(smartTimer, forMode: .common)
 

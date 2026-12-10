@@ -136,14 +136,17 @@ public struct DashboardView: View {
                     icon: "fanblades",
                     accent: .blue
                 )
+                let batCard = viewModel.snapshot.battery
+                let batLimit = viewModel.hardwareVerification.verifiedChargeLimit
+                let batLimitReached = batCard.isChargeLimitReached(limitPercent: batLimit)
                 metricCard(
                     title: "电池与实时功率",
-                    value: String(format: "%.0f%% · %.1f W", viewModel.snapshot.battery.chargePercent, viewModel.snapshot.battery.powerWatts),
-                    subtitle: viewModel.snapshot.battery.externalConnected
-                        ? (viewModel.snapshot.battery.isCharging
-                           ? String(format: "充电中 (+%.1fW) · 上限 %d%%", viewModel.snapshot.battery.powerWatts, viewModel.hardwareVerification.verifiedChargeLimit)
-                           : "适配器直供（上限 \(viewModel.hardwareVerification.verifiedChargeLimit)%）")
-                        : String(format: "整机放电功耗 %.1f W", viewModel.snapshot.battery.powerWatts),
+                    value: String(format: "%.0f%% · %.1f W", batCard.chargePercent, batCard.powerWatts),
+                    subtitle: batCard.externalConnected
+                        ? (batCard.isCharging
+                           ? String(format: "充电中 (+%.1fW) · 上限 %d%%", batCard.powerWatts, batLimit)
+                           : (batLimitReached ? "已充饱停充（已达 \(batLimit)% 硬件上限）" : "适配器直供（上限 \(batLimit)%）"))
+                        : String(format: "整机放电功耗 %.1f W", batCard.powerWatts),
                     icon: "battery.100.bolt",
                     accent: .green
                 )
@@ -732,8 +735,13 @@ public struct DashboardView: View {
             GroupBox("电池实时状态遥测（AppleSmartBattery）") {
                 VStack(alignment: .leading, spacing: 10) {
                     infoRow("电池型号", "\(viewModel.snapshot.battery.deviceName)（在位状态: \(viewModel.snapshot.battery.installed ? "正常" : "未检测到")）")
-                    infoRow("供电状态", viewModel.snapshot.battery.externalConnected ? "已接入电源适配器" : "使用电池供电")
-                    infoRow("当前电量", String(format: "%.1f%% (%d / %d mWh)", viewModel.snapshot.battery.chargePercent, viewModel.snapshot.battery.currentCapacitymWh, viewModel.snapshot.battery.maxCapacitymWh))
+                    let bInfo = viewModel.snapshot.battery
+                    let lim = viewModel.hardwareVerification.verifiedChargeLimit
+                    let limFull = bInfo.isChargeLimitReached(limitPercent: lim)
+                    infoRow("供电状态", bInfo.externalConnected
+                        ? (bInfo.isCharging ? "已接入电源适配器（正在充电）" : (limFull ? "已充饱停充（已达 \(lim)% 保护上限）" : "已接入电源适配器（未在充电）"))
+                        : "使用电池供电")
+                    infoRow("当前电量", String(format: "系统显示 %.0f%%（硬件电芯 %.1f%% · %d / %d mWh）", bInfo.chargePercent, bInfo.rawChargePercent ?? bInfo.chargePercent, bInfo.currentCapacitymWh, bInfo.maxCapacitymWh))
                     infoRow("电池健康度", String(format: "%.1f%% (%d / %d mWh • 循环 %d 次)", viewModel.snapshot.battery.healthPercent, viewModel.snapshot.battery.maxCapacitymWh, viewModel.snapshot.battery.designCapacitymWh, viewModel.snapshot.battery.cycleCount))
                     infoRow("电气遥测", String(format: "%d mV • %d mA • %.2f W • %.1f °C", viewModel.snapshot.battery.voltagemV, viewModel.snapshot.battery.amperagemA, viewModel.snapshot.battery.powerWatts, viewModel.snapshot.battery.temperatureCelsius))
                 }

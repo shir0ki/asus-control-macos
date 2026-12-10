@@ -4,6 +4,7 @@ import Foundation
 /// and keyboard backlight brightness (`0x0010005B` / `EC0.SKEY` `0xC4` & `0xC5`).
 public struct TufKeyboardLightingController: Sendable {
     private let bridge = AsusBridgeClient()
+    private let lampArray = HIDLampArrayController()
 
     public init() {}
 
@@ -52,8 +53,8 @@ public struct TufKeyboardLightingController: Sendable {
         }
 
         // Step 1: Set hardware keyboard brightness level when explicitly changed (or raising from off)
-        if brightness != nil || targetBrightness != current.keyboardBrightness {
-            _ = try bridge.setKeyboardBrightness(targetBrightness)
+        if bridge.isAvailable() && (brightness != nil || targetBrightness != current.keyboardBrightness) {
+            _ = try? bridge.setKeyboardBrightness(targetBrightness)
         }
 
         // Step 2: Scale RGB output intensity according to brightness level (0=0%, 1=35%, 2=70%, 3=100%)
@@ -68,13 +69,24 @@ public struct TufKeyboardLightingController: Sendable {
         let effG = UInt8((Double(targetG) * scale).rounded())
         let effB = UInt8((Double(targetB) * scale).rounded())
 
-        let rgbRes = try bridge.setTufRGB(
-            mode: targetMode,
-            red: effR,
-            green: effG,
-            blue: effB,
-            speed: targetSpeed,
-            saveToFirmware: true
+        var rgbRes: (UInt32, UInt32) = (0, 0)
+        if bridge.isAvailable() {
+            rgbRes = (try? bridge.setTufRGB(
+                mode: targetMode,
+                red: effR,
+                green: effG,
+                blue: effB,
+                speed: targetSpeed,
+                saveToFirmware: true
+            )) ?? (0, 0)
+        }
+
+        // Step 3: Drive I2C-HID LampArray hardware (FA507UV SMKB / ITE5570 0x0B05:0x19B6)
+        let hidApplied = lampArray.applyFrame(
+            red: targetR,
+            green: targetG,
+            blue: targetB,
+            intensity: HIDLampArrayController.intensityByte(for: targetBrightness)
         )
 
         // Preserve user's base unscaled RGB color and chosen brightness in SettingsStore
@@ -88,9 +100,49 @@ public struct TufKeyboardLightingController: Sendable {
         }
 
         let hexStr = Self.formatHexColor(red: targetR, green: targetG, blue: targetB)
-        return String(format: "RGB %@ (%@, %@) • Backlight: %@ [WMI 0x100056=0x%X, 0x100057=0x%X]",
+        return String(format: "RGB %@ (%@, %@) • Backlight: %@ [HID=%@, WMI 0x100056=0x%X]",
                       targetMode.displayName, hexStr, targetSpeed.displayName, targetBrightness.displayName,
-                      rgbRes.0, rgbRes.1)
+                      hidApplied ? "OK" : "N/A", rgbRes.0)
+    }
+
+    /// Applies keyboard RGB/brightness directly to hardware without mutating `SettingsStore`.
+    public func applyHardwareOnly(
+        red: UInt8,
+        green: UInt8,
+        blue: UInt8,
+        brightness: KeyboardBrightnessLevel,
+        mode: TufRGBMode,
+        speed: TufRGBSpeed
+    ) {
+        if bridge.isAvailable() {
+            _ = try? bridge.setKeyboardBrightness(brightness)
+        }
+        _ = lampArray.applyFrame(
+            red: red,
+            green: green,
+            blue: blue,
+            intensity: HIDLampArrayController.intensityByte(for: brightness)
+        )
+    }
+
+    /// Steps keyboard backlight brightness up or down (`0 <-> 1 <-> 2 <-> 3`).
+    @discardableResult
+    public func stepBrightness(up: Bool) throws -> KeyboardBrightnessLevel {
+        let current = SettingsStore.shared.load().keyboardBrightness
+        let all = KeyboardBrightnessLevel.allCases
+        guard let idx = all.firstIndex(of: current) else {
+            try applyLighting(brightness: .medium)
+            return .medium
+        }
+        let nextIdx = up ? min(all.count - 1, idx + 1) : max(0, idx - 1)
+        let next = all[nextIdx]
+        if next != current {
+            try applyLighting(brightness: next)
+        } else {
+            let s = SettingsStore.shared.load()
+            applyHardwareOnly(red: s.rgbRed, green: s.rgbGreen, blue: s.rgbBlue, brightness: next, mode: s.rgbMode, speed: s.rgbSpeed)
+        }
+        return next
     }
 
     /// Sets keyboard backlight brightness level (`0...3`).

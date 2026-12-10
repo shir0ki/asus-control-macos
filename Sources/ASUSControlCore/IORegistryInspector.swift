@@ -411,7 +411,8 @@ public struct IORegistryInspector: Sendable {
         let adapterWatts = (p["AdapterDetails"] as? [String: Any])?["Watts"] as? Int
 
         let health = designCap > 0 ? (Double(maxCap) / Double(designCap)) * 100.0 : 0.0
-        let pct = maxCap > 0 ? (Double(curCap) / Double(maxCap)) * 100.0 : 0.0
+        let rawPct = maxCap > 0 ? (Double(curCap) / Double(maxCap)) * 100.0 : 0.0
+        let systemPct = Self.readSystemIOPSBatteryPercent() ?? rawPct
         let watts = (Double(voltage) * Double(abs(amperage))) / 1_000_000.0
         // AppleSmartBattery Temperature on SMCBatteryManager is deci-Kelvin or centi-Celsius (3021 -> 30.21 C or 28.95 C)
         let tempC = rawTemp > 2500 ? (Double(rawTemp) / 100.0) : 0.0
@@ -426,7 +427,8 @@ public struct IORegistryInspector: Sendable {
             maxCapacitymWh: maxCap,
             currentCapacitymWh: curCap,
             healthPercent: (health * 10).rounded() / 10,
-            chargePercent: (pct * 10).rounded() / 10,
+            chargePercent: (systemPct * 10).rounded() / 10,
+            rawChargePercent: (rawPct * 10).rounded() / 10,
             voltagemV: voltage,
             amperagemA: amperage,
             powerWatts: (watts * 100).rounded() / 100,
@@ -434,6 +436,24 @@ public struct IORegistryInspector: Sendable {
             temperatureCelsius: (tempC * 100).rounded() / 100,
             cycleCount: cycles
         )
+    }
+
+    /// Reads the exact battery percentage calculated and shown by macOS (`IOPSGetPowerSourceDescription`).
+    private static func readSystemIOPSBatteryPercent() -> Double? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
+        }
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any],
+                  let cur = desc[kIOPSCurrentCapacityKey as String] as? Int,
+                  let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+                  maxCap > 0 else {
+                continue
+            }
+            return (Double(cur) / Double(maxCap)) * 100.0
+        }
+        return nil
     }
 
     // MARK: - Key ACPI Devices

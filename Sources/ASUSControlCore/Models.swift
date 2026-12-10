@@ -97,12 +97,23 @@ public struct BatteryReport: Codable, Sendable {
     public let currentCapacitymWh: Int
     public let healthPercent: Double
     public let chargePercent: Double
+    public let rawChargePercent: Double?
     public let voltagemV: Int
     public let amperagemA: Int
     public let powerWatts: Double
     public let adapterWatts: Int?
     public let temperatureCelsius: Double
     public let cycleCount: Int
+
+    /// True when plugged into AC, stopped charging (`!isCharging`, ~0 mA), and
+    /// raw/system capacity is at or above the configured charge limit.
+    public func isChargeLimitReached(limitPercent: Int) -> Bool {
+        guard externalConnected, !isCharging else { return false }
+        if fullyCharged { return true }
+        guard limitPercent < 100 else { return false }
+        let raw = rawChargePercent ?? chargePercent
+        return abs(amperagemA) <= 50 && (raw >= Double(limitPercent) - 2.0 || chargePercent >= Double(limitPercent))
+    }
 
     public init(
         installed: Bool,
@@ -115,6 +126,7 @@ public struct BatteryReport: Codable, Sendable {
         currentCapacitymWh: Int,
         healthPercent: Double,
         chargePercent: Double,
+        rawChargePercent: Double? = nil,
         voltagemV: Int,
         amperagemA: Int,
         powerWatts: Double,
@@ -132,6 +144,7 @@ public struct BatteryReport: Codable, Sendable {
         self.currentCapacitymWh = currentCapacitymWh
         self.healthPercent = healthPercent
         self.chargePercent = chargePercent
+        self.rawChargePercent = rawChargePercent
         self.voltagemV = voltagemV
         self.amperagemA = amperagemA
         self.powerWatts = powerWatts

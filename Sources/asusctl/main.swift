@@ -163,8 +163,17 @@ struct AsusCtlMain {
         print(" ASUS Control for macOS — Live System Status (\(host.systemProduct))")
         print("================================================================================")
         print("  Bridge Status    : \(bridge.isKextLoaded() ? "Live In-Kernel (ABI v\(snap.abiVersion))" : "Staged in AuxKC + Active State Store (ABI v\(snap.abiVersion))")")
-        print("  Power Source     : \(bat.externalConnected ? "AC Power Connected" : "Battery Power") (\(bat.isCharging ? "Charging" : (bat.fullyCharged ? "Fully Charged" : "Discharging")))")
-        print("  Battery Telemetry: \(bat.chargePercent)% | Charge Limit: \(settings.batteryChargeLimitPercent)% | Health: \(bat.healthPercent)% | Power: \(String(format: "%.1f", bat.powerWatts)) W")
+        let batStateStr: String = {
+            if !bat.externalConnected { return "Discharging" }
+            if bat.isCharging { return "Charging" }
+            if bat.isChargeLimitReached(limitPercent: settings.batteryChargeLimitPercent) {
+                return "Charge Limit Reached (Full at \(settings.batteryChargeLimitPercent)%)"
+            }
+            return bat.fullyCharged ? "Fully Charged" : "Not Charging"
+        }()
+        let rawPctStr = bat.rawChargePercent.map { String(format: " [Raw %.1f%%]", $0) } ?? ""
+        print("  Power Source     : \(bat.externalConnected ? "AC Power Connected" : "Battery Power") (\(batStateStr))")
+        print("  Battery Telemetry: \(String(format: "%.0f%%", bat.chargePercent))\(rawPctStr) | Charge Limit: \(settings.batteryChargeLimitPercent)% | Health: \(bat.healthPercent)% | Power: \(String(format: "%.1f", bat.powerWatts)) W")
         let liveProf = ThermalProfile(wmiCode: snap.currentThermalProfile) ?? settings.thermalProfile
         let livePL1 = snap.currentPL1Watts > 0 ? Int(snap.currentPL1Watts) : settings.cpuPL1SPLWatts
         let livePL2 = snap.currentPL2Watts > 0 ? Int(snap.currentPL2Watts) : settings.cpuPL2SPPTWatts

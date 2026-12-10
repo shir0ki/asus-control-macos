@@ -61,6 +61,7 @@ public struct MenuBarView: View {
                     color: .cyan
                 )
                 let bat = viewModel.snapshot.battery
+                let limitReached = bat.isChargeLimitReached(limitPercent: viewModel.hardwareVerification.verifiedChargeLimit)
                 let powerVal: String = {
                     if !bat.externalConnected {
                         return String(format: "%.1fW", bat.powerWatts)
@@ -71,7 +72,7 @@ public struct MenuBarView: View {
                 }()
                 let powerSub = !bat.externalConnected
                     ? "整机放电"
-                    : (bat.isCharging ? "电池充电" : (bat.adapterWatts.map { "直供 \($0)W" } ?? "电源直供"))
+                    : (bat.isCharging ? "电池充电" : (limitReached ? "已达上限停充" : (bat.adapterWatts.map { "直供 \($0)W" } ?? "电源直供")))
                 telemetryCard(
                     icon: "bolt.fill",
                     title: "实时功率",
@@ -80,10 +81,10 @@ public struct MenuBarView: View {
                     color: !bat.externalConnected ? .yellow : (bat.isCharging ? .green : .secondary)
                 )
                 telemetryCard(
-                    icon: "battery.100.bolt",
+                    icon: limitReached ? "battery.100percent.bolt" : "battery.100.bolt",
                     title: "电量",
                     value: String(format: "%.0f%%", bat.chargePercent),
-                    sub: "限\(viewModel.hardwareVerification.verifiedChargeLimit)%",
+                    sub: limitReached ? "已充饱·限\(viewModel.hardwareVerification.verifiedChargeLimit)%" : "限\(viewModel.hardwareVerification.verifiedChargeLimit)%",
                     color: .green
                 )
             }

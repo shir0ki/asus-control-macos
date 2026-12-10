@@ -182,34 +182,56 @@ public struct AsusBridgeClient: Sendable {
         static let shared = ConnectionCache()
         private let lock = NSLock()
         private var connect: io_connect_t = 0
+        private var lastWriteTime: Date = .distantPast
 
-        func withConnection<T>(_ body: (io_connect_t) throws -> T) throws -> T {
+        func withConnection<T>(isWrite: Bool = false, _ body: (io_connect_t) throws -> T) throws -> T {
             lock.lock()
             defer { lock.unlock() }
 
-            if connect == IO_OBJECT_NULL {
-                let matching = IOServiceMatching(AsusBridgeClient.serviceName)
-                let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
-                guard service != IO_OBJECT_NULL else {
-                    throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotFound),
-                                  userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext service is not loaded in IORegistry."])
+            if isWrite {
+                let elapsed = Date().timeIntervalSince(lastWriteTime)
+                if elapsed < 0.125 {
+                    Thread.sleep(forTimeInterval: 0.125 - elapsed)
                 }
-                defer { IOObjectRelease(service) }
-
-                var newConnect: io_connect_t = 0
-                let kr = IOServiceOpen(service, mach_task_self_, 0, &newConnect)
-                guard kr == KERN_SUCCESS, newConnect != IO_OBJECT_NULL else {
-                    throw NSError(domain: "AsusBridgeClient", code: Int(kr),
-                                  userInfo: [NSLocalizedDescriptionKey: String(format: "IOServiceOpen failed with 0x%08X", kr)])
-                }
-                connect = newConnect
             }
 
+            func ensureConnected() throws -> io_connect_t {
+                if connect == IO_OBJECT_NULL {
+                    let matching = IOServiceMatching(AsusBridgeClient.serviceName)
+                    let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+                    guard service != IO_OBJECT_NULL else {
+                        throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnNotFound),
+                                      userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext service is not loaded in IORegistry."])
+                    }
+                    defer { IOObjectRelease(service) }
+
+                    var newConnect: io_connect_t = 0
+                    let kr = IOServiceOpen(service, mach_task_self_, 0, &newConnect)
+                    guard kr == KERN_SUCCESS, newConnect != IO_OBJECT_NULL else {
+                        throw NSError(domain: "AsusBridgeClient", code: Int(kr),
+                                      userInfo: [NSLocalizedDescriptionKey: String(format: "IOServiceOpen failed with 0x%08X", kr)])
+                    }
+                    connect = newConnect
+                }
+                return connect
+            }
+
+            let conn = try ensureConnected()
             do {
-                return try body(connect)
+                let result = try body(conn)
+                if isWrite { lastWriteTime = Date() }
+                return result
             } catch {
-                // Reset stale user-client handle (e.g. across sleep/wake) on connection errors
                 let nsErr = error as NSError
+                let isBusy = nsErr.domain == "AsusBridgeClient" && UInt32(bitPattern: Int32(truncatingIfNeeded: nsErr.code)) == 0xE00002D5
+                if isWrite && isBusy {
+                    Thread.sleep(forTimeInterval: 0.13)
+                    let retryConn = try ensureConnected()
+                    let result = try body(retryConn)
+                    lastWriteTime = Date()
+                    return result
+                }
+                // Reset stale user-client handle (e.g. across sleep/wake) on connection errors
                 if nsErr.domain == "AsusBridgeClient",
                    nsErr.code == Int(kIOReturnNotAttached) || nsErr.code == Int(kIOReturnNoDevice) || nsErr.code == 0x10000003 {
                     IOServiceClose(connect)
@@ -221,8 +243,8 @@ public struct AsusBridgeClient: Sendable {
     }
 
     /// Opens or reuses the serialized user-client connection and executes `body`.
-    private func withConnection<T>(_ body: (io_connect_t) throws -> T) throws -> T {
-        try ConnectionCache.shared.withConnection(body)
+    private func withConnection<T>(isWrite: Bool = false, _ body: (io_connect_t) throws -> T) throws -> T {
+        try ConnectionCache.shared.withConnection(isWrite: isWrite, body)
     }
 
     /// Queries the live snapshot from `AsusBridge.kext` (or staged FX707ZM hardware state + live IORegistry telemetry).
@@ -501,7 +523,7 @@ public struct AsusBridgeClient: Sendable {
         }
         var res: UInt32 = 1
         if isKextLoaded() {
-            res = try withConnection { connect in
+            res = try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(limit)]
                 var outputs: [UInt64] = [0]
                 var outCount: UInt32 = 1
@@ -543,7 +565,7 @@ public struct AsusBridgeClient: Sendable {
 
         var res: UInt32 = 1
         if isKextLoaded() {
-            res = try withConnection { connect in
+            res = try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(profile.wmiCode)]
                 var outputs: [UInt64] = [0]
                 var outCount: UInt32 = 1
@@ -592,7 +614,7 @@ public struct AsusBridgeClient: Sendable {
         try FanCurveValidator.validate(temperatures: temperatures, dutiesPercent: dutiesPercent)
 
         if isKextLoaded() {
-            try withConnection { connect in
+            try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(fanIndex), 0]
                 var payload = [UInt8](repeating: 0, count: 16)
                 for i in 0..<8 {
@@ -645,7 +667,7 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "fanIndex must be 0 (CPU) or 1 (GPU)."])
         }
         if isKextLoaded() {
-            try withConnection { connect in
+            try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(fanIndex), 1]
                 let kr = inputs.withUnsafeBufferPointer { inBuf in
                     IOConnectCallMethod(
@@ -691,7 +713,7 @@ public struct AsusBridgeClient: Sendable {
 
         var outPair: (UInt32, UInt32) = (1, 1)
         if isKextLoaded() {
-            outPair = try withConnection { connect in
+            outPair = try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(pl1SPLWatts), UInt64(pl2SPPTWatts)]
                 var outputs: [UInt64] = [0, 0]
                 var outCount: UInt32 = 2
@@ -740,7 +762,7 @@ public struct AsusBridgeClient: Sendable {
     ) throws -> (UInt32, UInt32) {
         var outPair: (UInt32, UInt32) = (1, 1)
         if isKextLoaded() {
-            outPair = try withConnection { connect in
+            outPair = try withConnection(isWrite: true) { connect in
                 let flags: UInt64 = saveToFirmware ? 0x0F : 0x0A
                 let inputs: [UInt64] = [
                     UInt64(mode.rawValue),
@@ -796,7 +818,7 @@ public struct AsusBridgeClient: Sendable {
 
         var res: UInt32 = 1
         if isKextLoaded() {
-            res = try withConnection { connect in
+            res = try withConnection(isWrite: true) { connect in
                 let inputs: [UInt64] = [UInt64(keyCode)]
                 var outputs: [UInt64] = [0]
                 var outCount: UInt32 = 1
@@ -847,7 +869,7 @@ public struct AsusBridgeClient: Sendable {
 
         if isKextLoaded() {
             do {
-                let pair = try withConnection { connect -> (UInt32, UInt32) in
+                let pair = try withConnection(isWrite: true) { connect -> (UInt32, UInt32) in
                     let inputs: [UInt64] = [UInt64(level.rawValue)]
                     var outputs: [UInt64] = [0, 0]
                     var outCount: UInt32 = 2

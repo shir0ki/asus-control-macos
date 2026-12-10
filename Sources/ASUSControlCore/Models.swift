@@ -100,8 +100,45 @@ public struct BatteryReport: Codable, Sendable {
     public let voltagemV: Int
     public let amperagemA: Int
     public let powerWatts: Double
+    public let adapterWatts: Int?
     public let temperatureCelsius: Double
     public let cycleCount: Int
+
+    public init(
+        installed: Bool,
+        deviceName: String,
+        externalConnected: Bool,
+        isCharging: Bool,
+        fullyCharged: Bool,
+        designCapacitymWh: Int,
+        maxCapacitymWh: Int,
+        currentCapacitymWh: Int,
+        healthPercent: Double,
+        chargePercent: Double,
+        voltagemV: Int,
+        amperagemA: Int,
+        powerWatts: Double,
+        adapterWatts: Int? = nil,
+        temperatureCelsius: Double,
+        cycleCount: Int
+    ) {
+        self.installed = installed
+        self.deviceName = deviceName
+        self.externalConnected = externalConnected
+        self.isCharging = isCharging
+        self.fullyCharged = fullyCharged
+        self.designCapacitymWh = designCapacitymWh
+        self.maxCapacitymWh = maxCapacitymWh
+        self.currentCapacitymWh = currentCapacitymWh
+        self.healthPercent = healthPercent
+        self.chargePercent = chargePercent
+        self.voltagemV = voltagemV
+        self.amperagemA = amperagemA
+        self.powerWatts = powerWatts
+        self.adapterWatts = adapterWatts
+        self.temperatureCelsius = temperatureCelsius
+        self.cycleCount = cycleCount
+    }
 }
 
 public struct SMCKeyDiagnostic: Codable, Sendable {

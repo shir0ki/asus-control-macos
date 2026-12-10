@@ -45,10 +45,10 @@ public struct MenuBarView: View {
             Divider()
 
             // Live Telemetry Cards
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 telemetryCard(
                     icon: "thermometer.high",
-                    title: "CPU 温度",
+                    title: "温度/功耗",
                     value: "\(viewModel.hardwareVerification.cpuTempCelsius)°C",
                     sub: "PL1: \(viewModel.hardwareVerification.verifiedPL1Watts)W",
                     color: viewModel.hardwareVerification.cpuTempCelsius >= 80 ? .red : .orange
@@ -60,11 +60,30 @@ public struct MenuBarView: View {
                     sub: "GPU: \(viewModel.hardwareVerification.gpuFanRPM)",
                     color: .cyan
                 )
+                let bat = viewModel.snapshot.battery
+                let powerVal: String = {
+                    if !bat.externalConnected {
+                        return String(format: "%.1fW", bat.powerWatts)
+                    } else if bat.isCharging && bat.powerWatts >= 0.5 {
+                        return String(format: "+%.1fW", bat.powerWatts)
+                    }
+                    return "0.0W"
+                }()
+                let powerSub = !bat.externalConnected
+                    ? "整机放电"
+                    : (bat.isCharging ? "电池充电" : (bat.adapterWatts.map { "直供 \($0)W" } ?? "电源直供"))
+                telemetryCard(
+                    icon: "bolt.fill",
+                    title: "实时功率",
+                    value: powerVal,
+                    sub: powerSub,
+                    color: !bat.externalConnected ? .yellow : (bat.isCharging ? .green : .secondary)
+                )
                 telemetryCard(
                     icon: "battery.100.bolt",
-                    title: "电池电量",
-                    value: String(format: "%.0f%%", viewModel.snapshot.battery.chargePercent),
-                    sub: "上限: \(viewModel.hardwareVerification.verifiedChargeLimit)%",
+                    title: "电量",
+                    value: String(format: "%.0f%%", bat.chargePercent),
+                    sub: "限\(viewModel.hardwareVerification.verifiedChargeLimit)%",
                     color: .green
                 )
             }
@@ -163,23 +182,38 @@ public struct MenuBarView: View {
                     }
                 }
 
-                // Compact live status strip for GPU Boost & Display Refresh Rate
-                HStack(spacing: 8) {
+                // Compact live status strip for GPU Boost, Refresh Rate & Low Power Mode
+                HStack(spacing: 6) {
                     let boostStr = viewModel.gpuBoostFilePresent
-                        ? (viewModel.gpuBoostEnabled == true ? "GPU Boost: 开" : (viewModel.gpuBoostEnabled == false ? "GPU Boost: 关(省电)" : "GPU Boost: ?"))
-                        : "GPU Boost: 无"
+                        ? (viewModel.gpuBoostEnabled == true ? "GPU Boost:开" : (viewModel.gpuBoostEnabled == false ? "GPU:省电" : "GPU:?"))
+                        : "GPU:无"
                     Text(boostStr)
                         .font(.caption2)
                         .foregroundStyle(viewModel.gpuBoostEnabled == true ? .orange : .green)
                     Text("•")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text("刷新率: \(viewModel.currentRefreshHz.map { "\($0)Hz" } ?? "?")")
+                    Text("\(viewModel.currentRefreshHz.map { "\($0)Hz" } ?? "?")")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    let anyLPM = (viewModel.lowPowerModeEnabled == true) || (viewModel.lowPowerModeBattery == true) || (viewModel.lowPowerModeAC == true)
+                    if anyLPM {
+                        Button("关闭低功耗") {
+                            viewModel.toggleMacOSLowPowerMode(false)
+                        }
+                        .font(.caption2.bold())
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .tint(.yellow)
+                        .foregroundStyle(.black)
+                    } else {
+                        Text("低功耗:关")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     if viewModel.settings.smartModeEnabled && !viewModel.privilegeAuthorized && viewModel.gpuBoostFilePresent {
-                        Button("授权自动切换") {
+                        Button("授权") {
                             viewModel.authorizeSmartPrivileges()
                         }
                         .font(.caption2.bold())
@@ -312,6 +346,29 @@ public struct MenuBarView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 6)
                                         .stroke(isSel ? Color.orange : Color.secondary.opacity(0.25), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Quick RGB Effect Mode Switcher
+                HStack(spacing: 6) {
+                    ForEach(TufRGBMode.allCases) { mode in
+                        let isSel = viewModel.settings.rgbMode == mode
+                        Button {
+                            viewModel.applyRGBSettings(mode: mode)
+                        } label: {
+                            Text(mode.zhName)
+                                .font(.caption2.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(isSel ? Color.cyan : Color(nsColor: .controlBackgroundColor))
+                                .foregroundStyle(isSel ? Color.black : Color.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(isSel ? Color.cyan : Color.secondary.opacity(0.25), lineWidth: 1)
                                 )
                         }
                         .buttonStyle(.plain)

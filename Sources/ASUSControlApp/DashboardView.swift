@@ -137,9 +137,13 @@ public struct DashboardView: View {
                     accent: .blue
                 )
                 metricCard(
-                    title: "电池电量",
-                    value: String(format: "%.0f%% (上限 %d%%)", viewModel.snapshot.battery.chargePercent, viewModel.hardwareVerification.verifiedChargeLimit),
-                    subtitle: viewModel.snapshot.battery.externalConnected ? "外接电源供电中" : String(format: "电池放电中 (%.1f W)", viewModel.snapshot.battery.powerWatts),
+                    title: "电池与实时功率",
+                    value: String(format: "%.0f%% · %.1f W", viewModel.snapshot.battery.chargePercent, viewModel.snapshot.battery.powerWatts),
+                    subtitle: viewModel.snapshot.battery.externalConnected
+                        ? (viewModel.snapshot.battery.isCharging
+                           ? String(format: "充电中 (+%.1fW) · 上限 %d%%", viewModel.snapshot.battery.powerWatts, viewModel.hardwareVerification.verifiedChargeLimit)
+                           : "适配器直供（上限 \(viewModel.hardwareVerification.verifiedChargeLimit)%）")
+                        : String(format: "整机放电功耗 %.1f W", viewModel.snapshot.battery.powerWatts),
                     icon: "battery.100.bolt",
                     accent: .green
                 )
@@ -172,11 +176,13 @@ public struct DashboardView: View {
                             accent: res.memory.usedPercent >= 85 ? .red : .cyan
                         )
                         resourceDetailCard(
-                            title: "网络吞吐",
-                            value: "↓ \(formatNetworkRate(res.network.rxBytesPerSec))",
-                            subtitle: "↑ \(formatNetworkRate(res.network.txBytesPerSec)) · 解码 \(res.gpu.videoDecodePercent.map { "\($0)%" } ?? "0%")",
-                            progress: min(1.0, res.network.rxBytesPerSec / 20_971_520.0),
-                            accent: .green
+                            title: "网络与电源功率",
+                            value: !viewModel.snapshot.battery.externalConnected
+                                ? String(format: "整机 -%.1f W", viewModel.snapshot.battery.powerWatts)
+                                : (viewModel.snapshot.battery.isCharging ? String(format: "充电 +%.1f W", viewModel.snapshot.battery.powerWatts) : "电源直供 0 W"),
+                            subtitle: String(format: "%.2fV %dmA · ↓%@ ↑%@", Double(viewModel.snapshot.battery.voltagemV) / 1000.0, viewModel.snapshot.battery.amperagemA, formatNetworkRate(res.network.rxBytesPerSec), formatNetworkRate(res.network.txBytesPerSec)),
+                            progress: min(1.0, viewModel.snapshot.battery.powerWatts / 100.0),
+                            accent: !viewModel.snapshot.battery.externalConnected ? .yellow : .green
                         )
                     }
 
@@ -344,9 +350,17 @@ public struct DashboardView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundStyle(.green)
-                            Text("免密调度权限已就绪（GPU Boost 当前：\(viewModel.gpuBoostEnabled == true ? "开启" : (viewModel.gpuBoostEnabled == false ? "关闭（空闲省电）" : "未知"))）")
+                            Text("免密调度权限已就绪（GPU Boost：\(viewModel.gpuBoostEnabled == true ? "开启" : (viewModel.gpuBoostEnabled == false ? "关闭" : "未知")) • 系统低功耗：插电 \(viewModel.lowPowerModeAC == true ? "开" : "关") / 电池 \(viewModel.lowPowerModeBattery == true ? "开" : "关")）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            Spacer()
+                            if (viewModel.lowPowerModeEnabled == true) || (viewModel.lowPowerModeBattery == true) || (viewModel.lowPowerModeAC == true) {
+                                Button("彻底关闭系统低功耗模式") {
+                                    viewModel.toggleMacOSLowPowerMode(false)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
                     }
 

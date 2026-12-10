@@ -59,6 +59,9 @@ struct AsusCtlDaemonMain {
         private var lastAppliedPL2: Int?
         private var appliedSmartFanCurve = false
         private var keyboardDimmedBySmart = false
+        private var lastSmartOnAC: Bool?
+        private var lastSmartControlLowPower: Bool?
+        private var didSetLowPowerBySmart = false
         private var cachedLowPowerMode: Bool?
         private var lastLowPowerSampleTime: Date = .distantPast
 
@@ -67,6 +70,12 @@ struct AsusCtlDaemonMain {
             lastTier = nil
             lastAppliedPL1 = nil
             lastAppliedPL2 = nil
+            lastSmartOnAC = nil
+            if didSetLowPowerBySmart {
+                _ = lowPowerCtrl.setLowPowerMode(false, force: true)
+                didSetLowPowerBySmart = false
+                cachedLowPowerMode = false
+            }
             if appliedSmartFanCurve {
                 _ = try? bridge.resetFanCurveToAuto(fanIndex: 0, persist: false)
                 Thread.sleep(forTimeInterval: 0.15)
@@ -110,6 +119,13 @@ struct AsusCtlDaemonMain {
                     _ = try? bridge.resetFanCurveToAuto(fanIndex: 1, persist: false)
                     appliedSmartFanCurve = false
                 }
+                if didSetLowPowerBySmart {
+                    _ = lowPowerCtrl.setLowPowerMode(false, force: true)
+                    didSetLowPowerBySmart = false
+                    cachedLowPowerMode = false
+                }
+                lastSmartOnAC = nil
+                lastSmartControlLowPower = settings.smartControlLowPowerMode
                 engine.reset()
                 lastTier = nil
                 let liveProf = ThermalProfile(wmiCode: snap?.currentThermalProfile ?? settings.thermalProfile.wmiCode) ?? settings.thermalProfile
@@ -223,14 +239,35 @@ struct AsusCtlDaemonMain {
             }
 
             if settings.smartControlLowPowerMode && hasPrivilege {
-                if cachedLowPowerMode != decision.targetLowPowerMode {
-                    if lowPowerCtrl.setLowPowerMode(decision.targetLowPowerMode) {
-                        cachedLowPowerMode = decision.targetLowPowerMode
-                        lastLowPowerSampleTime = now
-                        AsusCtlDaemonMain.log("SmartMode lowpowermode -> \(decision.targetLowPowerMode ? "1" : "0")")
+                let powerChanged = (lastSmartOnAC != onAC)
+                let controlJustEnabled = (lastSmartControlLowPower == false)
+                if powerChanged || controlJustEnabled || force {
+                    if decision.targetLowPowerMode {
+                        if lowPowerCtrl.setLowPowerMode(true, force: false) {
+                            didSetLowPowerBySmart = true
+                            cachedLowPowerMode = true
+                            lastLowPowerSampleTime = now
+                            AsusCtlDaemonMain.log("SmartMode lowpowermode -> 1 (on battery transition)")
+                        }
+                    } else if didSetLowPowerBySmart || powerChanged {
+                        if lowPowerCtrl.setLowPowerMode(false, force: false) {
+                            didSetLowPowerBySmart = false
+                            cachedLowPowerMode = false
+                            lastLowPowerSampleTime = now
+                            AsusCtlDaemonMain.log("SmartMode lowpowermode -> 0 (on AC transition)")
+                        }
                     }
                 }
+            } else if lastSmartControlLowPower == true && !settings.smartControlLowPowerMode && didSetLowPowerBySmart && hasPrivilege {
+                if lowPowerCtrl.setLowPowerMode(false, force: true) {
+                    didSetLowPowerBySmart = false
+                    cachedLowPowerMode = false
+                    lastLowPowerSampleTime = now
+                    AsusCtlDaemonMain.log("SmartMode lowpowermode -> 0 (auto-LPM disabled by user)")
+                }
             }
+            lastSmartOnAC = onAC
+            lastSmartControlLowPower = settings.smartControlLowPowerMode
 
             if let targetHz = decision.targetRefreshRateHz, currentHz != targetHz {
                 if displayCtrl.setRefreshRate(targetHz: targetHz) {

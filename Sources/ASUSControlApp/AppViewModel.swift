@@ -22,6 +22,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var privilegeAuthorized: Bool = false
     @Published public var newHeavyAppKeyword: String = ""
     @Published public var resourceSnapshot: SystemResourceSnapshot = SystemResourceSnapshot()
+    @Published public var lowPowerModeEnabled: Bool? = nil
+    @Published public var lowPowerModeBattery: Bool? = nil
+    @Published public var lowPowerModeAC: Bool? = nil
 
     // Editable 8-point curves in UI
     @Published public var editCPUTemps: [Double] = [50, 56, 62, 66, 70, 74, 78, 82]
@@ -39,6 +42,7 @@ public final class AppViewModel: ObservableObject {
     private let lightingCtrl = TufKeyboardLightingController()
     private let displayRefreshCtrl = DisplayRefreshController()
     private let boostCtrl = NullMothBoostController()
+    private let lowPowerCtrl = MacOSLowPowerController()
     private let resourceMonitor = SystemResourceMonitor()
     private let workerQueue = DispatchQueue(label: "org.asuscontrol.app.worker", qos: .userInitiated)
     private var refreshTimer: Timer?
@@ -77,6 +81,10 @@ public final class AppViewModel: ObservableObject {
         self.gpuBoostFilePresent = bState.filePresent
         self.gpuBoostEnabled = bState.enabled
         self.privilegeAuthorized = NullMothBoostController().hasPasswordlessPrivilege()
+        self.lowPowerModeEnabled = lowPowerCtrl.isLowPowerModeEnabled()
+        let lpmCustom = lowPowerCtrl.readCustomFlags()
+        self.lowPowerModeBattery = lpmCustom.battery
+        self.lowPowerModeAC = lpmCustom.ac
         self.resourceSnapshot = resourceMonitor.sample(includeTopProcesses: false)
         self.statusBannerMessage = "\(initialSnap.host.systemProduct) — 就绪"
 
@@ -125,6 +133,7 @@ public final class AppViewModel: ObservableObject {
         let brightnessCtrl = self.brightnessCtrl
         let displayRefreshCtrl = self.displayRefreshCtrl
         let boostCtrl = self.boostCtrl
+        let lowPowerCtrl = self.lowPowerCtrl
         let resourceMonitor = self.resourceMonitor
 
         workerQueue.async { [weak self] in
@@ -139,6 +148,8 @@ public final class AppViewModel: ObservableObject {
             let supHz = displayRefreshCtrl.supportedRefreshRatesHz()
             let bState = boostCtrl.readState()
             let privOK = boostCtrl.hasPasswordlessPrivilege()
+            let lpmActive = lowPowerCtrl.isLowPowerModeEnabled()
+            let lpmCustom = lowPowerCtrl.readCustomFlags()
             let resSnap = resourceMonitor.sample(includeTopProcesses: true)
 
             DispatchQueue.main.async { [weak self] in
@@ -155,6 +166,9 @@ public final class AppViewModel: ObservableObject {
                 self.gpuBoostFilePresent = bState.filePresent
                 self.gpuBoostEnabled = bState.enabled
                 self.privilegeAuthorized = privOK
+                self.lowPowerModeEnabled = lpmActive
+                self.lowPowerModeBattery = lpmCustom.battery
+                self.lowPowerModeAC = lpmCustom.ac
                 self.resourceSnapshot = resSnap
 
                 self.isRefreshing = false
@@ -327,6 +341,31 @@ public final class AppViewModel: ObservableObject {
                     self?.showStatus("已切换屏幕刷新率至 \(hz) Hz")
                 } else {
                     self?.showStatus("未能切换至 \(hz) Hz", isError: true)
+                }
+            }
+        }
+    }
+
+    public func toggleMacOSLowPowerMode(_ enable: Bool) {
+        if !enable {
+            self.settings = SettingsStore.shared.update {
+                $0.smartControlLowPowerMode = false
+            }
+        }
+        let ctrl = self.lowPowerCtrl
+        workerQueue.async { [weak self] in
+            let ok = ctrl.setLowPowerMode(enable, force: true)
+            let active = ctrl.isLowPowerModeEnabled()
+            let custom = ctrl.readCustomFlags()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lowPowerModeEnabled = active
+                self.lowPowerModeBattery = custom.battery
+                self.lowPowerModeAC = custom.ac
+                if ok {
+                    self.showStatus(enable ? "已开启 macOS 低功耗模式（插电与电池）" : "已彻底关闭 macOS 低功耗模式（并暂停自动开启低功耗）")
+                } else {
+                    self.showStatus("切换系统低功耗模式失败，请先点击「一键授权」", isError: true)
                 }
             }
         }

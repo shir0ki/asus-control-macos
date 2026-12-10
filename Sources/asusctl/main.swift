@@ -9,7 +9,7 @@ struct AsusCtlMain {
 
         USAGE:
           asusctl status [--json]
-          asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>>
+          asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off>>
           asusctl battery limit <60..100>
           asusctl profile <silent|balanced|performance|turbo>
           asusctl profile auto <on|off> [--ac <profile>] [--battery <profile>]
@@ -604,11 +604,12 @@ struct AsusCtlMain {
                     let priv = NullMothBoostController().hasPasswordlessPrivilege()
                     let hz = DisplayRefreshController().currentRefreshRateHz()
                     let lpm = MacOSLowPowerController().isLowPowerModeEnabled()
+                    let lpmCustom = MacOSLowPowerController().readCustomFlags()
                     print("Smart Mode       : \(s.smartModeEnabled ? "ON" : "OFF") (Tier: \(st.activeTier.rawValue))")
                     print("Reason           : \(st.reason)")
                     print("Refresh Policy   : \(s.smartRefreshPolicy.rawValue) (Current: \(hz.map { "\($0)Hz" } ?? "unknown"))")
                     print("GPU Boost        : \(boost.enabled == true ? "ON" : (boost.enabled == false ? "OFF" : "unknown")) (Privilege: \(priv ? "Authorized" : "Missing — run 'asusctl smart authorize'"))")
-                    print("Low Power Mode   : \(lpm == true ? "ON" : (lpm == false ? "OFF" : "unknown"))")
+                    print("Low Power Mode   : Active=\(lpm == true ? "ON" : (lpm == false ? "OFF" : "?")) (AC=\(lpmCustom.ac == true ? "ON" : "OFF"), Battery=\(lpmCustom.battery == true ? "ON" : "OFF"), AutoOnBattery=\(s.smartControlLowPowerMode ? "ON" : "OFF"))")
                 case "on":
                     SettingsStore.shared.update { $0.smartModeEnabled = true }
                     print("[OK] Smart Mode enabled. Daemon will adjust CPU PPT, GPU Boost, refresh rate, and thermals automatically.")
@@ -639,8 +640,31 @@ struct AsusCtlMain {
                     }
                     SettingsStore.shared.update { $0.smartRefreshPolicy = pol }
                     print("[OK] Smart refresh rate policy set to \(pol.rawValue).")
+                case "lowpower":
+                    let arg = args.count >= 3 ? args[2].lowercased() : "status"
+                    let lpmCtrl = MacOSLowPowerController()
+                    switch arg {
+                    case "off", "0":
+                        SettingsStore.shared.update { $0.smartControlLowPowerMode = false }
+                        if lpmCtrl.setLowPowerMode(false, force: true) {
+                            print("[OK] Disabled macOS Low Power Mode (AC & Battery) and turned off automatic Low Power on Battery.")
+                        } else {
+                            print("[ERROR] Failed to disable Low Power Mode. Run 'asusctl smart authorize' or 'sudo pmset -a lowpowermode 0'.")
+                            exit(1)
+                        }
+                    case "on", "1":
+                        if lpmCtrl.setLowPowerMode(true, force: true) {
+                            print("[OK] Enabled macOS Low Power Mode (AC & Battery).")
+                        } else {
+                            print("[ERROR] Failed to enable Low Power Mode.")
+                            exit(1)
+                        }
+                    default:
+                        let c = lpmCtrl.readCustomFlags()
+                        print("Low Power Mode: Active=\(lpmCtrl.isLowPowerModeEnabled() == true ? "ON" : "OFF") | AC=\(c.ac == true ? "ON" : "OFF") | Battery=\(c.battery == true ? "ON" : "OFF")")
+                    }
                 default:
-                    print("Usage: asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>>")
+                    print("Usage: asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off|status>>")
                     exit(1)
                 }
 

@@ -35,9 +35,18 @@ struct ASUSControlApp: App {
             return "\(temp)°C"
         }
         let cpuPct = Int(viewModel.resourceSnapshot.cpu.totalPercent.rounded())
+        var parts = ["\(temp)°C", "C\(cpuPct)%"]
         if let gpuPct = viewModel.resourceSnapshot.gpu.coreUtilizationPercent {
-            return "\(temp)°C · C\(cpuPct)% · G\(gpuPct)%"
+            parts.append("G\(gpuPct)%")
         }
-        return "\(temp)°C · CPU \(cpuPct)%"
+        let bat = viewModel.snapshot.battery
+        if bat.powerWatts >= 0.5 {
+            if !bat.externalConnected {
+                parts.append(String(format: "-%.0fW", bat.powerWatts))
+            } else if bat.isCharging {
+                parts.append(String(format: "+%.0fW", bat.powerWatts))
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 }

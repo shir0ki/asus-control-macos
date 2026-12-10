@@ -51,8 +51,10 @@ public struct TufKeyboardLightingController: Sendable {
             targetBrightness = .high
         }
 
-        // Step 1: Set hardware keyboard brightness level (0x00050021 -> 0x80 | level, plus EC0.SKEY fallback)
-        let brtRes = try bridge.setKeyboardBrightness(targetBrightness)
+        // Step 1: Set hardware keyboard brightness level when explicitly changed (or raising from off)
+        if brightness != nil || targetBrightness != current.keyboardBrightness {
+            _ = try bridge.setKeyboardBrightness(targetBrightness)
+        }
 
         // Step 2: Scale RGB output intensity according to brightness level (0=0%, 1=35%, 2=70%, 3=100%)
         let scale: Double

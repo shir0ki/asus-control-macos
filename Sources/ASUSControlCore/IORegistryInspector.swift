@@ -408,6 +408,7 @@ public struct IORegistryInspector: Sendable {
         let amperage = (p["InstantAmperage"] as? Int) ?? (p["Amperage"] as? Int) ?? 0
         let rawTemp = (p["Temperature"] as? Int) ?? 0
         let cycles = (p["CycleCount"] as? Int) ?? 0
+        let adapterWatts = (p["AdapterDetails"] as? [String: Any])?["Watts"] as? Int
 
         let health = designCap > 0 ? (Double(maxCap) / Double(designCap)) * 100.0 : 0.0
         let pct = maxCap > 0 ? (Double(curCap) / Double(maxCap)) * 100.0 : 0.0
@@ -429,6 +430,7 @@ public struct IORegistryInspector: Sendable {
             voltagemV: voltage,
             amperagemA: amperage,
             powerWatts: (watts * 100).rounded() / 100,
+            adapterWatts: adapterWatts,
             temperatureCelsius: (tempC * 100).rounded() / 100,
             cycleCount: cycles
         )

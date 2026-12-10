@@ -132,9 +132,50 @@ public final class MacOSLowPowerController: @unchecked Sendable {
         return nil
     }
 
+    /// Reads both `Battery Power` and `AC Power` `lowpowermode` flags from `pmset -g custom`.
+    public func readCustomFlags() -> (battery: Bool?, ac: Bool?) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        proc.arguments = ["-g", "custom"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            return (nil, nil)
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        guard let out = String(data: data, encoding: .utf8) else { return (nil, nil) }
+        enum Section { case none, battery, ac }
+        var sec: Section = .none
+        var bat: Bool?
+        var ac: Bool?
+        for line in out.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("Battery Power:") { sec = .battery; continue }
+            if t.hasPrefix("AC Power:") { sec = .ac; continue }
+            if t.hasPrefix("lowpowermode") {
+                let val: Bool? = t.hasSuffix("1") ? true : (t.hasSuffix("0") ? false : nil)
+                switch sec {
+                case .battery: bat = val
+                case .ac:      ac = val
+                case .none:    break
+                }
+            }
+        }
+        return (bat, ac)
+    }
+
     @discardableResult
-    public func setLowPowerMode(_ enabled: Bool) -> Bool {
-        if isLowPowerModeEnabled() == enabled { return true }
+    public func setLowPowerMode(_ enabled: Bool, force: Bool = false) -> Bool {
+        if !force {
+            let custom = readCustomFlags()
+            if custom.battery == enabled && custom.ac == enabled {
+                return true
+            }
+        }
         let val = enabled ? "1" : "0"
         if geteuid() == 0 {
             return runProcess("/usr/bin/pmset", arguments: ["-a", "lowpowermode", val]) == 0

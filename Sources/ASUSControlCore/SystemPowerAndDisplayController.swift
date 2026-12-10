@@ -326,6 +326,46 @@ public final class FrontmostAppDetector: @unchecked Sendable {
     }
 }
 
+/// Manages `~/Library/LaunchAgents/org.asuscontrol.app.plist` so `ASUSControl.app`
+/// starts silently in the menu bar on user GUI login.
+public enum LoginLaunchAgentManager {
+    public static let label = "org.asuscontrol.app"
+
+    public static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(label).plist")
+    }
+
+    public static func isEnabled() -> Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    public static func setEnabled(_ enabled: Bool) throws {
+        let fm = FileManager.default
+        if enabled {
+            let dir = plistURL.deletingLastPathComponent()
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "Label": label,
+                "ProgramArguments": [
+                    "/Applications/ASUSControl.app/Contents/MacOS/ASUSControlApp",
+                    "--background"
+                ],
+                "RunAtLoad": true,
+                "ProcessType": "Interactive",
+                "LimitLoadToSessionType": "Aqua"
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: plistURL, options: .atomic)
+        } else {
+            if fm.fileExists(atPath: plistURL.path) {
+                try fm.removeItem(at: plistURL)
+            }
+        }
+    }
+}
+
 @discardableResult
 private func runProcess(_ path: String, arguments: [String]) -> Int32 {
     let proc = Process()

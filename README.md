@@ -7,5 +7,6 @@ Fork 自 [ixboss/asus-control-macos](https://github.com/ixboss/asus-control-maco
 - 增加智能自动调节模式（联动功耗墙、超静音风扇曲线、刷新率、NullMoth GPU Boost 与低功耗开关）
 - 状态栏与控制台实时监控（CPU / RTX 4060 / 内存 / 网速 / 充放电功率 W / Top 5 进程，电量与系统同步）
 - 适配 `ITE5570` HID LampArray 键盘灯效/亮度调节与 `Fn` 亮度快捷键（`0xC4`/`0xC5`）
+- 支持登录静默后台自启动（`--background`）与定制极简应用图标
 
 基于原仓库 `BSD-3-Clause-Clear` 协议，详见 [LICENSE](LICENSE)。

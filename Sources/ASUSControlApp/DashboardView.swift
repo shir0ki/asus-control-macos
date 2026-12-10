@@ -423,6 +423,10 @@ public struct DashboardView: View {
                             get: { viewModel.settings.menuBarShowResourceMetrics },
                             set: { viewModel.setSmartControlFlags(menuBarMetrics: $0) }
                         ))
+                        Toggle("登录系统时自动启动控制台（静默驻留顶部菜单栏）", isOn: Binding(
+                            get: { viewModel.launchAtLoginEnabled },
+                            set: { viewModel.toggleLaunchAtLogin($0) }
+                        ))
                     }
                     .font(.caption)
 

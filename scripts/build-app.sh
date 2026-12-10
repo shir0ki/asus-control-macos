@@ -20,6 +20,10 @@ cp "$BIN_DIR/asusctl" "$APP_BUNDLE/Contents/MacOS/asusctl"
 cp "$BIN_DIR/asusctld" "$APP_BUNDLE/Contents/MacOS/asusctld"
 cp "$BIN_DIR/asusctl-diag" "$APP_BUNDLE/Contents/MacOS/asusctl-diag"
 
+if [ -f "$ROOT_DIR/assets/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/assets/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,6 +35,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <string>ASUS Control</string>
     <key>CFBundleExecutable</key>
     <string>ASUSControlApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>org.asuscontrol.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

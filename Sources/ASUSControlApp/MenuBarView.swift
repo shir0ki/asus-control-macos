@@ -382,6 +382,7 @@ public struct MenuBarView: View {
             // Footer Actions
             HStack(spacing: 10) {
                 Button {
+                    NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "dashboard")
                 } label: {

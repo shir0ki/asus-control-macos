@@ -25,6 +25,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var lowPowerModeEnabled: Bool? = nil
     @Published public var lowPowerModeBattery: Bool? = nil
     @Published public var lowPowerModeAC: Bool? = nil
+    @Published public var launchAtLoginEnabled: Bool = LoginLaunchAgentManager.isEnabled()
 
     // Editable 8-point curves in UI
     @Published public var editCPUTemps: [Double] = [50, 56, 62, 66, 70, 74, 78, 82]
@@ -169,6 +170,7 @@ public final class AppViewModel: ObservableObject {
                 self.lowPowerModeEnabled = lpmActive
                 self.lowPowerModeBattery = lpmCustom.battery
                 self.lowPowerModeAC = lpmCustom.ac
+                self.launchAtLoginEnabled = LoginLaunchAgentManager.isEnabled()
                 self.resourceSnapshot = resSnap
 
                 self.isRefreshing = false
@@ -368,6 +370,16 @@ public final class AppViewModel: ObservableObject {
                     self.showStatus("切换系统低功耗模式失败，请先点击「一键授权」", isError: true)
                 }
             }
+        }
+    }
+
+    public func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LoginLaunchAgentManager.setEnabled(enabled)
+            self.launchAtLoginEnabled = LoginLaunchAgentManager.isEnabled()
+            showStatus(enabled ? "已开启控制台开机自启动（登录后将静默驻留顶部菜单栏）" : "已关闭控制台开机自启动")
+        } catch {
+            showStatus("设置开机自启动失败：\(error.localizedDescription)", isError: true)
         }
     }
 

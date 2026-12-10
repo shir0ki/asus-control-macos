@@ -516,7 +516,7 @@ public struct AsusBridgeClient: Sendable {
 
     /// Sets the battery charge limit (`60...100` %) via `DEVS(0x00120057)` and `EC0.SRSC`.
     @discardableResult
-    public func setChargeLimit(_ limit: Int) throws -> UInt32 {
+    public func setChargeLimit(_ limit: Int, persist: Bool = true) throws -> UInt32 {
         guard (60...100).contains(limit) else {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnBadArgument),
                           userInfo: [NSLocalizedDescriptionKey: "Battery charge limit must be between 60% and 100%."])
@@ -550,7 +550,9 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        SettingsStore.shared.update { $0.batteryChargeLimitPercent = limit }
+        if persist {
+            SettingsStore.shared.update { $0.batteryChargeLimitPercent = limit }
+        }
         return res
     }
 
@@ -809,7 +811,7 @@ public struct AsusBridgeClient: Sendable {
 
     /// Triggers a whitelisted `EC0.SKEY` or hotkey code (`0xC4` kbd up, `0xC5` kbd down, `0xB3` aura cycle, `0xAE` profile cycle, `0x86`/`0x87` brightness notify).
     @discardableResult
-    public func triggerSKEY(_ keyCode: UInt32) throws -> UInt32 {
+    public func triggerSKEY(_ keyCode: UInt32, persist: Bool = true) throws -> UInt32 {
         let allowed: Set<UInt32> = [0xC4, 0xC5, 0xB3, 0xAE, 0x10, 0x20, 0x86, 0x87]
         guard allowed.contains(keyCode) else {
             throw NSError(domain: "AsusBridgeClient", code: Int(kIOReturnBadArgument),
@@ -845,15 +847,17 @@ public struct AsusBridgeClient: Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "AsusBridge.kext is not available."])
         }
 
-        if keyCode == 0xC4 {
-            SettingsStore.shared.update {
-                let next = min(3, $0.keyboardBrightness.rawValue + 1)
-                $0.keyboardBrightness = KeyboardBrightnessLevel(rawValue: next) ?? .high
-            }
-        } else if keyCode == 0xC5 {
-            SettingsStore.shared.update {
-                let prev = max(0, $0.keyboardBrightness.rawValue - 1)
-                $0.keyboardBrightness = KeyboardBrightnessLevel(rawValue: prev) ?? .off
+        if persist {
+            if keyCode == 0xC4 {
+                SettingsStore.shared.update {
+                    let next = min(3, $0.keyboardBrightness.rawValue + 1)
+                    $0.keyboardBrightness = KeyboardBrightnessLevel(rawValue: next) ?? .high
+                }
+            } else if keyCode == 0xC5 {
+                SettingsStore.shared.update {
+                    let prev = max(0, $0.keyboardBrightness.rawValue - 1)
+                    $0.keyboardBrightness = KeyboardBrightnessLevel(rawValue: prev) ?? .off
+                }
             }
         }
         return res
@@ -862,7 +866,7 @@ public struct AsusBridgeClient: Sendable {
     /// Sets TUF Keyboard Backlight Brightness (`0 = Off, 1 = Low, 2 = Medium, 3 = High`) via `Selector.setKbdBrightness` (`DEVS 0x00050021, 0x80 | level`),
     /// with fallback to scaled RGB + `EC0.SKEY` if `AsusBridge v0.2.0` is currently running before reboot.
     @discardableResult
-    public func setKeyboardBrightness(_ level: KeyboardBrightnessLevel) throws -> (devsRaw: UInt32, dstsRaw: UInt32, usedV3Selector: Bool) {
+    public func setKeyboardBrightness(_ level: KeyboardBrightnessLevel, persist: Bool = true) throws -> (devsRaw: UInt32, dstsRaw: UInt32, usedV3Selector: Bool) {
         var devsOut: UInt32 = 1
         var dstsOut: UInt32 = UInt32(0x00010080 | level.rawValue)
         var usedV3 = false
@@ -897,17 +901,19 @@ public struct AsusBridgeClient: Sendable {
                 let current = SettingsStore.shared.load().keyboardBrightness.rawValue
                 let delta = level.rawValue - current
                 if delta > 0 {
-                    for _ in 0..<delta { _ = try? triggerSKEY(0xC4) }
+                    for _ in 0..<delta { _ = try? triggerSKEY(0xC4, persist: persist) }
                 } else if delta < 0 {
-                    for _ in 0..<(-delta) { _ = try? triggerSKEY(0xC5) }
+                    for _ in 0..<(-delta) { _ = try? triggerSKEY(0xC5, persist: persist) }
                 }
             }
         } else if isKextStagedForBoot() {
             appendBridgeLog("setKbdBrightness(\(level.rawValue)) -> DEVS(0x00050021)=1")
         }
 
-        SettingsStore.shared.update {
-            $0.keyboardBrightness = level
+        if persist {
+            SettingsStore.shared.update {
+                $0.keyboardBrightness = level
+            }
         }
         return (devsOut, dstsOut, usedV3)
     }

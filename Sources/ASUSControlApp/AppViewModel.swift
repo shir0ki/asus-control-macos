@@ -26,6 +26,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var lowPowerModeBattery: Bool? = nil
     @Published public var lowPowerModeAC: Bool? = nil
     @Published public var launchAtLoginEnabled: Bool = LoginLaunchAgentManager.isEnabled()
+    @Published public var bootProtectInstalled: Bool = BootProtectDaemonManager.isInstalled()
 
     // Editable 8-point curves in UI
     @Published public var editCPUTemps: [Double] = [50, 56, 62, 66, 70, 74, 78, 82]
@@ -171,6 +172,7 @@ public final class AppViewModel: ObservableObject {
                 self.lowPowerModeBattery = lpmCustom.battery
                 self.lowPowerModeAC = lpmCustom.ac
                 self.launchAtLoginEnabled = LoginLaunchAgentManager.isEnabled()
+                self.bootProtectInstalled = BootProtectDaemonManager.isInstalled()
                 self.resourceSnapshot = resSnap
 
                 self.isRefreshing = false
@@ -259,6 +261,7 @@ public final class AppViewModel: ObservableObject {
         gpuBoost: Bool? = nil,
         lowPowerMode: Bool? = nil,
         kbdBattery: Bool? = nil,
+        kbdLocked: Bool? = nil,
         thermalGuard: Bool? = nil,
         quietFanCurve: Bool? = nil,
         menuBarMetrics: Bool? = nil
@@ -267,6 +270,7 @@ public final class AppViewModel: ObservableObject {
             if let gpuBoost { $0.smartControlGPUBoost = gpuBoost }
             if let lowPowerMode { $0.smartControlLowPowerMode = lowPowerMode }
             if let kbdBattery { $0.smartControlKeyboardOnBattery = kbdBattery }
+            if let kbdLocked { $0.smartTurnOffKeyboardWhenLocked = kbdLocked }
             if let thermalGuard { $0.smartThermalGuardEnabled = thermalGuard }
             if let quietFanCurve { $0.smartQuietFanCurveEnabled = quietFanCurve }
             if let menuBarMetrics { $0.menuBarShowResourceMetrics = menuBarMetrics }
@@ -380,6 +384,26 @@ public final class AppViewModel: ObservableObject {
             showStatus(enabled ? "已开启控制台开机自启动（登录后将静默驻留顶部菜单栏）" : "已关闭控制台开机自启动")
         } catch {
             showStatus("设置开机自启动失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func installBootProtectDaemon() {
+        do {
+            try BootProtectDaemonManager.installViaAdminPrompt()
+            self.bootProtectInstalled = BootProtectDaemonManager.isInstalled()
+            showStatus("已安装系统级登录前保护（重启进入 macOS 登录界面即自动锁电 80% 并熄灭键盘灯）")
+        } catch {
+            showStatus("安装登录前保护失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func removeBootProtectDaemon() {
+        do {
+            try BootProtectDaemonManager.removeViaAdminPrompt()
+            self.bootProtectInstalled = BootProtectDaemonManager.isInstalled()
+            showStatus("已卸载系统级登录前保护（LaunchDaemon 已移除）")
+        } catch {
+            showStatus("卸载登录前保护失败：\(error.localizedDescription)", isError: true)
         }
     }
 

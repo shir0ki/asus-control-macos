@@ -115,7 +115,7 @@ public struct TufKeyboardLightingController: Sendable {
         speed: TufRGBSpeed
     ) {
         if bridge.isAvailable() {
-            _ = try? bridge.setKeyboardBrightness(brightness)
+            _ = try? bridge.setKeyboardBrightness(brightness, persist: false)
         }
         _ = lampArray.applyFrame(
             red: red,

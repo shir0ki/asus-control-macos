@@ -9,7 +9,7 @@ struct AsusCtlMain {
 
         USAGE:
           asusctl status [--json]
-          asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off>>
+          asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off>|boot-protect <install|remove|status>>
           asusctl battery limit <60..100>
           asusctl profile <silent|balanced|performance|turbo>
           asusctl profile auto <on|off> [--ac <profile>] [--battery <profile>]
@@ -672,8 +672,30 @@ struct AsusCtlMain {
                         let c = lpmCtrl.readCustomFlags()
                         print("Low Power Mode: Active=\(lpmCtrl.isLowPowerModeEnabled() == true ? "ON" : "OFF") | AC=\(c.ac == true ? "ON" : "OFF") | Battery=\(c.battery == true ? "ON" : "OFF")")
                     }
+                case "boot-protect":
+                    let subCmd = args.count >= 3 ? args[2].lowercased() : "status"
+                    switch subCmd {
+                    case "install":
+                        let rc = BootProtectDaemonManager.installFromCLI()
+                        if rc == 0 {
+                            print("[OK] Installed pre-login LaunchDaemon at \(BootProtectDaemonManager.plistPath).")
+                        } else {
+                            print("[ERROR] Failed to install boot-protect LaunchDaemon (exit=\(rc)).")
+                            exit(1)
+                        }
+                    case "remove", "uninstall":
+                        let rc = BootProtectDaemonManager.removeFromCLI()
+                        if rc == 0 {
+                            print("[OK] Removed pre-login LaunchDaemon.")
+                        } else {
+                            print("[ERROR] Failed to remove boot-protect LaunchDaemon (exit=\(rc)).")
+                            exit(1)
+                        }
+                    default:
+                        print("Boot Protect (Pre-Login LaunchDaemon): \(BootProtectDaemonManager.isInstalled() ? "INSTALLED (\(BootProtectDaemonManager.plistPath))" : "NOT INSTALLED")")
+                    }
                 default:
-                    print("Usage: asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off|status>>")
+                    print("Usage: asusctl smart <status|on|off|authorize|refresh <ac144|auto|manual>|lowpower <on|off|status>|boot-protect <install|remove|status>>")
                     exit(1)
                 }
 

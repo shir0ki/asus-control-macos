@@ -366,6 +366,132 @@ public enum LoginLaunchAgentManager {
     }
 }
 
+/// Detects whether macOS is currently locked, at the login window, or off-console.
+public enum ScreenLockDetector {
+    public static func isScreenLockedNow() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return true
+        }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool, locked { return true }
+        if let lockedNum = dict["CGSSessionScreenIsLocked"] as? Int, lockedNum != 0 { return true }
+        if let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool, !onConsole { return true }
+        if let onConsoleNum = dict["kCGSSessionOnConsoleKey"] as? Int, onConsoleNum == 0 { return true }
+        return false
+    }
+}
+
+/// Manages a system-level LaunchDaemon (`/Library/LaunchDaemons/org.asuscontrol.boot.plist`)
+/// so battery charge limit (e.g. 80%) and login-screen lighting suppression take effect at boot
+/// BEFORE the user logs in.
+public enum BootProtectDaemonManager {
+    public static let label = "org.asuscontrol.boot"
+    public static let plistPath = "/Library/LaunchDaemons/org.asuscontrol.boot.plist"
+    public static let helperDir = "/Library/Application Support/ASUSControl"
+    public static let helperBinaryPath = "/Library/Application Support/ASUSControl/asusctld-boot"
+    public static let sourceBinaryPath = "/Applications/ASUSControl.app/Contents/MacOS/asusctld"
+
+    public static func isInstalled() -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: plistPath) && fm.isExecutableFile(atPath: helperBinaryPath)
+    }
+
+    public static func plistContent(configPath: String) -> String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>Label</key>
+            <string>\(label)</string>
+            <key>ProgramArguments</key>
+            <array>
+                <string>\(helperBinaryPath)</string>
+                <string>--boot-apply</string>
+                <string>\(configPath)</string>
+            </array>
+            <key>RunAtLoad</key>
+            <true/>
+            <key>StandardOutPath</key>
+            <string>/var/log/asuscontrol-boot.log</string>
+            <key>StandardErrorPath</key>
+            <string>/var/log/asuscontrol-boot.log</string>
+        </dict>
+        </plist>
+        """
+    }
+
+    public static func installCommand(configPath: String) -> String {
+        let b64 = Data(plistContent(configPath: configPath).utf8).base64EncodedString()
+        return """
+        /bin/mkdir -p "\(helperDir)" && \
+        /bin/cp -f "\(sourceBinaryPath)" "\(helperBinaryPath).tmp" && \
+        /usr/sbin/chown root:wheel "\(helperBinaryPath).tmp" && \
+        /bin/chmod 0755 "\(helperBinaryPath).tmp" && \
+        /bin/mv -f "\(helperBinaryPath).tmp" "\(helperBinaryPath)" && \
+        TMP=$(mktemp /tmp/asuscontrol-bootplist.XXXXXX) && \
+        printf '%s' '\(b64)' | /usr/bin/base64 -D > "$TMP" && \
+        /usr/sbin/chown root:wheel "$TMP" && \
+        /bin/chmod 0644 "$TMP" && \
+        /bin/mv -f "$TMP" "\(plistPath)" && \
+        /bin/launchctl bootout "system/\(label)" 2>/dev/null || true; \
+        /bin/launchctl bootstrap system "\(plistPath)"
+        """
+    }
+
+    public static func removeCommand() -> String {
+        """
+        /bin/launchctl bootout "system/\(label)" 2>/dev/null || true; \
+        /bin/rm -f "\(plistPath)" "\(helperBinaryPath)"
+        """
+    }
+
+    @MainActor
+    public static func installViaAdminPrompt(configPath: String = SettingsStore.shared.configFileURL.path) throws {
+        let cmd = installCommand(configPath: configPath)
+        try runAdminAppleScript(cmd)
+    }
+
+    @MainActor
+    public static func removeViaAdminPrompt() throws {
+        try runAdminAppleScript(removeCommand())
+    }
+
+    public static func installFromCLI(configPath: String = SettingsStore.shared.configFileURL.path) -> Int32 {
+        let cmd = installCommand(configPath: configPath)
+        if geteuid() == 0 {
+            return runProcess("/bin/bash", arguments: ["-c", cmd])
+        }
+        return runProcess("/usr/bin/sudo", arguments: ["/bin/bash", "-c", cmd])
+    }
+
+    public static func removeFromCLI() -> Int32 {
+        let cmd = removeCommand()
+        if geteuid() == 0 {
+            return runProcess("/bin/bash", arguments: ["-c", cmd])
+        }
+        return runProcess("/usr/bin/sudo", arguments: ["/bin/bash", "-c", cmd])
+    }
+
+    @MainActor
+    private static func runAdminAppleScript(_ shellCmd: String) throws {
+        let escaped = shellCmd
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let source = "do shell script \"\(escaped)\" with administrator privileges"
+        guard let script = NSAppleScript(source: source) else {
+            throw NSError(domain: "BootProtectDaemonManager", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "无法创建管理员授权脚本。"])
+        }
+        var errInfo: NSDictionary?
+        script.executeAndReturnError(&errInfo)
+        if let errInfo {
+            let msg = (errInfo[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消或失败"
+            throw NSError(domain: "BootProtectDaemonManager", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+    }
+}
+
 @discardableResult
 private func runProcess(_ path: String, arguments: [String]) -> Int32 {
     let proc = Process()

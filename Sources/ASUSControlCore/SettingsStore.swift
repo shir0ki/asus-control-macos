@@ -33,6 +33,7 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
     public var smartControlGPUBoost: Bool
     public var smartControlLowPowerMode: Bool
     public var smartControlKeyboardOnBattery: Bool
+    public var smartTurnOffKeyboardWhenLocked: Bool
     public var smartThermalGuardEnabled: Bool
     public var smartQuietFanCurveEnabled: Bool
     public var menuBarShowResourceMetrics: Bool
@@ -74,6 +75,7 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         smartControlGPUBoost: Bool = true,
         smartControlLowPowerMode: Bool = true,
         smartControlKeyboardOnBattery: Bool = true,
+        smartTurnOffKeyboardWhenLocked: Bool = true,
         smartThermalGuardEnabled: Bool = true,
         smartQuietFanCurveEnabled: Bool = true,
         menuBarShowResourceMetrics: Bool = true,
@@ -114,6 +116,7 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         self.smartControlGPUBoost = smartControlGPUBoost
         self.smartControlLowPowerMode = smartControlLowPowerMode
         self.smartControlKeyboardOnBattery = smartControlKeyboardOnBattery
+        self.smartTurnOffKeyboardWhenLocked = smartTurnOffKeyboardWhenLocked
         self.smartThermalGuardEnabled = smartThermalGuardEnabled
         self.smartQuietFanCurveEnabled = smartQuietFanCurveEnabled
         self.menuBarShowResourceMetrics = menuBarShowResourceMetrics
@@ -159,6 +162,7 @@ public struct ASUSControlSettings: Codable, Sendable, Equatable {
         self.smartControlGPUBoost = try c.decodeIfPresent(Bool.self, forKey: .smartControlGPUBoost) ?? d.smartControlGPUBoost
         self.smartControlLowPowerMode = try c.decodeIfPresent(Bool.self, forKey: .smartControlLowPowerMode) ?? d.smartControlLowPowerMode
         self.smartControlKeyboardOnBattery = try c.decodeIfPresent(Bool.self, forKey: .smartControlKeyboardOnBattery) ?? d.smartControlKeyboardOnBattery
+        self.smartTurnOffKeyboardWhenLocked = try c.decodeIfPresent(Bool.self, forKey: .smartTurnOffKeyboardWhenLocked) ?? d.smartTurnOffKeyboardWhenLocked
         self.smartThermalGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartThermalGuardEnabled) ?? d.smartThermalGuardEnabled
         self.smartQuietFanCurveEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartQuietFanCurveEnabled) ?? d.smartQuietFanCurveEnabled
         self.menuBarShowResourceMetrics = try c.decodeIfPresent(Bool.self, forKey: .menuBarShowResourceMetrics) ?? d.menuBarShowResourceMetrics
@@ -342,23 +346,36 @@ public final class SettingsStore: @unchecked Sendable {
             }
         }
 
-        // 5. TUF RGB Lighting
-        do {
-            try TufKeyboardLightingController().applyLighting(
-                mode: settings.rgbMode,
+        // 5. TUF RGB Lighting (keep lights off if screen is locked and lock suppression is enabled)
+        let lockedSuppressed = settings.smartTurnOffKeyboardWhenLocked && ScreenLockDetector.isScreenLockedNow()
+        if lockedSuppressed {
+            TufKeyboardLightingController().applyHardwareOnly(
                 red: settings.rgbRed,
                 green: settings.rgbGreen,
                 blue: settings.rgbBlue,
-                speed: settings.rgbSpeed,
-                brightness: settings.keyboardBrightness
+                brightness: .off,
+                mode: settings.rgbMode,
+                speed: settings.rgbSpeed
             )
-            appliedLogs.append(String(format: "TUF RGB -> %@ #%02X%02X%02X (%@, %@)",
-                                      settings.rgbMode.displayName,
-                                      settings.rgbRed, settings.rgbGreen, settings.rgbBlue,
-                                      settings.rgbSpeed.displayName,
-                                      settings.keyboardBrightness.displayName))
-        } catch {
-            appliedLogs.append("TUF RGB error: \(error.localizedDescription)")
+            appliedLogs.append("TUF RGB suppressed (screen locked / awaiting unlock)")
+        } else {
+            do {
+                try TufKeyboardLightingController().applyLighting(
+                    mode: settings.rgbMode,
+                    red: settings.rgbRed,
+                    green: settings.rgbGreen,
+                    blue: settings.rgbBlue,
+                    speed: settings.rgbSpeed,
+                    brightness: settings.keyboardBrightness
+                )
+                appliedLogs.append(String(format: "TUF RGB -> %@ #%02X%02X%02X (%@, %@)",
+                                          settings.rgbMode.displayName,
+                                          settings.rgbRed, settings.rgbGreen, settings.rgbBlue,
+                                          settings.rgbSpeed.displayName,
+                                          settings.keyboardBrightness.displayName))
+            } catch {
+                appliedLogs.append("TUF RGB error: \(error.localizedDescription)")
+            }
         }
 
         return appliedLogs

@@ -145,6 +145,34 @@ struct AsusCtlDaemonMain {
         }
     }
 
+    final class ScreenLockMonitor: NSObject, @unchecked Sendable {
+        var isScreenLocked: Bool = ScreenLockDetector.isScreenLockedNow()
+        var isDisplayAsleep: Bool = false
+        private var onStateChange: () -> Void = {}
+
+        func bind(_ handler: @escaping () -> Void) {
+            self.onStateChange = handler
+        }
+
+        func shouldSuppressLights(settings: ASUSControlSettings) -> Bool {
+            guard settings.smartTurnOffKeyboardWhenLocked else { return false }
+            return isScreenLocked || isDisplayAsleep || ScreenLockDetector.isScreenLockedNow()
+        }
+
+        @objc func handleScreenLocked(_ note: Notification) {
+            isScreenLocked = true
+            AsusCtlDaemonMain.log("Screen locked — suppressing keyboard lighting.")
+            onStateChange()
+        }
+
+        @objc func handleScreenUnlocked(_ note: Notification) {
+            isScreenLocked = ScreenLockDetector.isScreenLockedNow()
+            isDisplayAsleep = false
+            AsusCtlDaemonMain.log("Screen unlocked (locked=\(isScreenLocked)) — syncing keyboard lighting.")
+            onStateChange()
+        }
+    }
+
     final class SmartModeCoordinator: @unchecked Sendable {
         private let bridge = AsusBridgeClient()
         private let inspector = IORegistryInspector()
@@ -186,7 +214,7 @@ struct AsusCtlDaemonMain {
             }
         }
 
-        func evaluateAndApply(force: Bool = false) {
+        func evaluateAndApply(force: Bool = false, lockSuppressed: Bool = false) {
             if force {
                 lastTier = nil
                 lastAppliedPL1 = nil
@@ -396,6 +424,20 @@ struct AsusCtlDaemonMain {
                     )
                     keyboardDimmedBySmart = true
                 } else if !decision.targetKeyboardDimOnBattery && keyboardDimmedBySmart {
+                    if !lockSuppressed {
+                        lightingCtrl.applyHardwareOnly(
+                            red: settings.rgbRed,
+                            green: settings.rgbGreen,
+                            blue: settings.rgbBlue,
+                            brightness: settings.keyboardBrightness,
+                            mode: settings.rgbMode,
+                            speed: settings.rgbSpeed
+                        )
+                    }
+                    keyboardDimmedBySmart = false
+                }
+            } else if keyboardDimmedBySmart {
+                if !lockSuppressed {
                     lightingCtrl.applyHardwareOnly(
                         red: settings.rgbRed,
                         green: settings.rgbGreen,
@@ -404,17 +446,7 @@ struct AsusCtlDaemonMain {
                         mode: settings.rgbMode,
                         speed: settings.rgbSpeed
                     )
-                    keyboardDimmedBySmart = false
                 }
-            } else if keyboardDimmedBySmart {
-                lightingCtrl.applyHardwareOnly(
-                    red: settings.rgbRed,
-                    green: settings.rgbGreen,
-                    blue: settings.rgbBlue,
-                    brightness: settings.keyboardBrightness,
-                    mode: settings.rgbMode,
-                    speed: settings.rgbSpeed
-                )
                 keyboardDimmedBySmart = false
             }
 
@@ -446,11 +478,11 @@ struct AsusCtlDaemonMain {
         }
     }
 
-    static func handlePowerSourceChange(onAC: Bool, smartCoordinator: SmartModeCoordinator) {
+    static func handlePowerSourceChange(onAC: Bool, smartCoordinator: SmartModeCoordinator, lockSuppressed: Bool) {
         let s = SettingsStore.shared.load()
         if s.smartModeEnabled {
             log("Power source changed: \(onAC ? "AC Connected" : "On Battery") — triggering SmartMode evaluation.")
-            smartCoordinator.evaluateAndApply(force: true)
+            smartCoordinator.evaluateAndApply(force: true, lockSuppressed: lockSuppressed)
             return
         }
         let bridge = AsusBridgeClient()
@@ -472,8 +504,72 @@ struct AsusCtlDaemonMain {
         }
     }
 
+    static func runBootApply(configPath: String?) {
+        let bridge = AsusBridgeClient()
+        let lightingCtrl = TufKeyboardLightingController()
+        let customURL = configPath.map { URL(fileURLWithPath: $0) }
+        let settings = SettingsStore(customURL: customURL).load()
+
+        log("Starting pre-login --boot-apply (config=\(configPath ?? "default"), ChargeLimit=\(settings.batteryChargeLimitPercent)%, LockLightsOff=\(settings.smartTurnOffKeyboardWhenLocked))")
+
+        // Wait up to 15s for AsusBridge.kext to finish ACPI/ATKD matching at early boot
+        var ready = bridge.isAvailable()
+        if !ready {
+            for _ in 0..<15 {
+                Thread.sleep(forTimeInterval: 1.0)
+                if bridge.isAvailable() {
+                    ready = true
+                    break
+                }
+            }
+        }
+
+        if ready {
+            do {
+                _ = try bridge.setChargeLimit(settings.batteryChargeLimitPercent, persist: false)
+                log("Boot-applied battery charge limit -> \(settings.batteryChargeLimitPercent)%")
+            } catch {
+                log("Boot-apply setChargeLimit failed: \(error.localizedDescription)")
+            }
+
+            if settings.smartModeEnabled {
+                _ = try? bridge.setThermalProfile(.silent, persist: false)
+                let pl1 = min(max(settings.smartACQuietPL1Watts, 15), 65)
+                let pl2 = min(max(settings.smartACQuietPL2Watts, max(25, pl1)), 85)
+                _ = try? bridge.setCPUPowerLimits(pl1SPLWatts: pl1, pl2SPPTWatts: pl2, persist: false)
+                log("Boot-applied quiet thermal limits -> Silent (\(pl1)W/\(pl2)W)")
+            }
+        } else {
+            log("WARNING: AsusBridge not available within 15s during boot-apply.")
+        }
+
+        if settings.smartTurnOffKeyboardWhenLocked {
+            let lamp = HIDLampArrayController()
+            if !lamp.isAvailable() {
+                for _ in 0..<6 {
+                    Thread.sleep(forTimeInterval: 0.5)
+                    if lamp.isAvailable() { break }
+                }
+            }
+            lightingCtrl.applyHardwareOnly(
+                red: settings.rgbRed,
+                green: settings.rgbGreen,
+                blue: settings.rgbBlue,
+                brightness: .off,
+                mode: settings.rgbMode,
+                speed: settings.rgbSpeed
+            )
+            log("Boot-apply suppressed keyboard lighting for login/lock screen.")
+        }
+    }
+
     static func main() {
         let args = CommandLine.arguments
+        if let bootIdx = args.firstIndex(of: "--boot-apply") {
+            let cfg = (bootIdx + 1 < args.count) ? args[bootIdx + 1] : nil
+            runBootApply(configPath: cfg)
+            return
+        }
         let runOnce = args.contains("--once")
 
         let bridge = AsusBridgeClient()
@@ -483,6 +579,7 @@ struct AsusCtlDaemonMain {
         let lightingCtrl = TufKeyboardLightingController()
         let smartCoordinator = SmartModeCoordinator()
         let rgbAnimator = KeyboardRGBAnimator()
+        let lockMonitor = ScreenLockMonitor()
 
         log("Starting ASUS Control Daemon (asusctld v0.4.1) for \(host.boardProduct)...")
         ensureKextLoadedIfRoot()
@@ -490,31 +587,74 @@ struct AsusCtlDaemonMain {
         // Restore persisted hardware state on startup
         SettingsStore.shared.applySavedSettingsToHardware()
         Thread.sleep(forTimeInterval: 0.15)
-        smartCoordinator.evaluateAndApply(force: true)
-        let initialSettings = SettingsStore.shared.load()
-        rgbAnimator.sync(settings: initialSettings, forcedOff: smartCoordinator.keyboardDimmedBySmart)
-        log("Restored saved settings: ChargeLimit=\(initialSettings.batteryChargeLimitPercent)%, SmartMode=\(initialSettings.smartModeEnabled), Profile=\(initialSettings.thermalProfile.displayName), RGB=\(initialSettings.rgbMode.displayName)")
+        let startupSettings = SettingsStore.shared.load()
+        let startupLockSuppressed = lockMonitor.shouldSuppressLights(settings: startupSettings)
+        smartCoordinator.evaluateAndApply(force: true, lockSuppressed: startupLockSuppressed)
+        rgbAnimator.sync(settings: startupSettings, forcedOff: smartCoordinator.keyboardDimmedBySmart || startupLockSuppressed)
+        log("Restored saved settings: ChargeLimit=\(startupSettings.batteryChargeLimitPercent)%, SmartMode=\(startupSettings.smartModeEnabled), LockSuppressed=\(startupLockSuppressed), Profile=\(startupSettings.thermalProfile.displayName), RGB=\(startupSettings.rgbMode.displayName)")
 
         if runOnce {
             log("Completed --once initialization check.")
             return
         }
 
+        let syncLockLighting: @Sendable () -> Void = {
+            let s = SettingsStore.shared.load()
+            let suppressed = lockMonitor.shouldSuppressLights(settings: s)
+            smartCoordinator.evaluateAndApply(force: false, lockSuppressed: suppressed)
+            rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart || suppressed)
+        }
+        lockMonitor.bind {
+            DispatchQueue.main.async {
+                syncLockLighting()
+            }
+        }
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(lockMonitor, selector: #selector(ScreenLockMonitor.handleScreenLocked(_:)), name: Notification.Name("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        dnc.addObserver(lockMonitor, selector: #selector(ScreenLockMonitor.handleScreenUnlocked(_:)), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
+
         // --------------------------------------------------------------------
-        // Wake-from-sleep restoration (NSWorkspace, event-driven — no polling)
+        // Sleep / Wake / Display Sleep / Session events (NSWorkspace)
         // --------------------------------------------------------------------
         let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            lockMonitor.isDisplayAsleep = true
+            syncLockLighting()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in
+            lockMonitor.isDisplayAsleep = true
+            syncLockLighting()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
+            lockMonitor.isDisplayAsleep = false
+            lockMonitor.isScreenLocked = ScreenLockDetector.isScreenLockedNow()
+            syncLockLighting()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { _ in
+            lockMonitor.isScreenLocked = true
+            syncLockLighting()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { _ in
+            lockMonitor.isScreenLocked = ScreenLockDetector.isScreenLockedNow()
+            syncLockLighting()
+        }
         wsCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { _ in
+            lockMonitor.isDisplayAsleep = false
+            lockMonitor.isScreenLocked = ScreenLockDetector.isScreenLockedNow()
             let s = SettingsStore.shared.load()
-            guard s.restoreOnWake else { return }
-            log("System woke from sleep — restoring \(host.boardProduct) hardware settings...")
+            guard s.restoreOnWake else {
+                syncLockLighting()
+                return
+            }
+            log("System woke from sleep — restoring \(host.boardProduct) hardware settings (locked=\(lockMonitor.isScreenLocked))...")
             SettingsStore.shared.applySavedSettingsToHardware()
-            smartCoordinator.evaluateAndApply(force: true)
-            rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
+            let suppressed = lockMonitor.shouldSuppressLights(settings: s)
+            smartCoordinator.evaluateAndApply(force: true, lockSuppressed: suppressed)
+            rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart || suppressed)
         }
 
         // --------------------------------------------------------------------
@@ -524,13 +664,16 @@ struct AsusCtlDaemonMain {
         let initialOnAC = inspector.inspectBattery().externalConnected
         let powerState = DaemonPowerState(
             lastOnAC: initialOnAC,
-            lastAutoSwitch: initialSettings.autoSwitchProfileOnPowerChange
+            lastAutoSwitch: startupSettings.autoSwitchProfileOnPowerChange
         )
-        let powerBox = Unmanaged.passRetained(EventBox { [inspector, powerState, smartCoordinator] in
+        let powerBox = Unmanaged.passRetained(EventBox { [inspector, powerState, smartCoordinator, lockMonitor, rgbAnimator] in
             let onAC = inspector.inspectBattery().externalConnected
             guard onAC != powerState.lastOnAC else { return }
             powerState.lastOnAC = onAC
-            handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator)
+            let s = SettingsStore.shared.load()
+            let suppressed = lockMonitor.shouldSuppressLights(settings: s)
+            handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator, lockSuppressed: suppressed)
+            rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart || suppressed)
         }).toOpaque()
         if let powerSource = IOPSNotificationCreateRunLoopSource({ refcon in
             guard let refcon else { return }
@@ -549,23 +692,24 @@ struct AsusCtlDaemonMain {
         // switches (prevents infinite notification/WMI write loops).
         // --------------------------------------------------------------------
         let ipcRelay = SettingsChangeRelay(ignoreSelf: true)
-        ipcRelay.rebind { [inspector, powerState, smartCoordinator, rgbAnimator] in
+        ipcRelay.rebind { [inspector, powerState, smartCoordinator, rgbAnimator, lockMonitor] in
             let s = SettingsStore.shared.load()
             log("Settings changed externally (org.asuscontrol.settingsChanged): ChargeLimit=\(s.batteryChargeLimitPercent)%, SmartMode=\(s.smartModeEnabled), Profile=\(s.thermalProfile.displayName)")
             let onAC = inspector.inspectBattery().externalConnected
             powerState.lastOnAC = onAC
             let autoJustEnabled = !powerState.lastAutoSwitch && s.autoSwitchProfileOnPowerChange
             powerState.lastAutoSwitch = s.autoSwitchProfileOnPowerChange
+            let suppressed = lockMonitor.shouldSuppressLights(settings: s)
             if s.smartModeEnabled {
-                smartCoordinator.evaluateAndApply(force: true)
+                smartCoordinator.evaluateAndApply(force: true, lockSuppressed: suppressed)
             } else if autoJustEnabled || (!onAC && s.thermalProfile == .turbo) {
                 smartCoordinator.resetEngine()
-                handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator)
+                handlePowerSourceChange(onAC: onAC, smartCoordinator: smartCoordinator, lockSuppressed: suppressed)
             } else {
-                smartCoordinator.evaluateAndApply(force: false)
+                smartCoordinator.evaluateAndApply(force: false, lockSuppressed: suppressed)
             }
             DispatchQueue.main.async {
-                rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart)
+                rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart || suppressed)
             }
         }
         DistributedNotificationCenter.default().addObserver(
@@ -612,12 +756,18 @@ struct AsusCtlDaemonMain {
                         log(String(format: "Adjusted display brightness via hotkey 0x%02X -> %.1f%%", code, newBrt))
                     }
                 case 0xC4, 0xC5:
-                    if let lvl = try? lightingCtrl.stepBrightness(up: code == 0xC4) {
+                    let curSettings = SettingsStore.shared.load()
+                    if lockMonitor.shouldSuppressLights(settings: curSettings) {
+                        rgbAnimator.sync(settings: curSettings, forcedOff: true)
+                    } else if let lvl = try? lightingCtrl.stepBrightness(up: code == 0xC4) {
                         rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
                         log("Adjusted keyboard backlight via Fn hotkey 0x\(String(format: "%02X", code)) -> \(lvl.displayName)")
                     }
                 case 0xB3:
-                    if let mode = try? lightingCtrl.cycleMode() {
+                    let curSettings = SettingsStore.shared.load()
+                    if lockMonitor.shouldSuppressLights(settings: curSettings) {
+                        rgbAnimator.sync(settings: curSettings, forcedOff: true)
+                    } else if let mode = try? lightingCtrl.cycleMode() {
                         rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
                         log("Cycled TUF RGB mode via Fn+F4 -> \(mode.displayName)")
                     }
@@ -627,7 +777,8 @@ struct AsusCtlDaemonMain {
                     let idx = order.firstIndex(of: s.thermalProfile) ?? 0
                     let next = order[(idx + 1) % order.count]
                     _ = try? bridge.applyFullThermalProfile(next)
-                    smartCoordinator.evaluateAndApply(force: false)
+                    let suppressed = lockMonitor.shouldSuppressLights(settings: s)
+                    smartCoordinator.evaluateAndApply(force: false, lockSuppressed: suppressed)
                     log("Cycled thermal profile via Fn+F5 -> \(next.displayName) (SmartMode paused)")
                 default:
                     break
@@ -640,8 +791,10 @@ struct AsusCtlDaemonMain {
 
         // Smart Mode 4-second adaptive regulation loop (lightweight telemetry, writes only on state transitions)
         let smartTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
-            smartCoordinator.evaluateAndApply(force: false)
-            rgbAnimator.sync(settings: SettingsStore.shared.load(), forcedOff: smartCoordinator.keyboardDimmedBySmart)
+            let s = SettingsStore.shared.load()
+            let suppressed = lockMonitor.shouldSuppressLights(settings: s)
+            smartCoordinator.evaluateAndApply(force: false, lockSuppressed: suppressed)
+            rgbAnimator.sync(settings: s, forcedOff: smartCoordinator.keyboardDimmedBySmart || suppressed)
         }
         RunLoop.main.add(smartTimer, forMode: .common)
 

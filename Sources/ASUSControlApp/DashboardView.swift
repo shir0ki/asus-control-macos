@@ -411,6 +411,10 @@ public struct DashboardView: View {
                             get: { viewModel.settings.smartControlKeyboardOnBattery },
                             set: { viewModel.setSmartControlFlags(kbdBattery: $0) }
                         ))
+                        Toggle("锁屏、未解锁或息屏时自动关闭键盘灯光", isOn: Binding(
+                            get: { viewModel.settings.smartTurnOffKeyboardWhenLocked },
+                            set: { viewModel.setSmartControlFlags(kbdLocked: $0) }
+                        ))
                         Toggle("高温降功保护（≥ \(viewModel.settings.smartThermalThrottleTempC)°C 自动降功，≤ \(viewModel.settings.smartThermalRecoverTempC)°C 恢复）", isOn: Binding(
                             get: { viewModel.settings.smartThermalGuardEnabled },
                             set: { viewModel.setSmartControlFlags(thermalGuard: $0) }
@@ -732,6 +736,38 @@ public struct DashboardView: View {
                             set: { viewModel.toggleRestoreOnWake($0) }
                         )
                     )
+
+                    Divider()
+
+                    HStack(spacing: 12) {
+                        Image(systemName: viewModel.bootProtectInstalled ? "lock.shield.fill" : "exclamationmark.shield")
+                            .foregroundStyle(viewModel.bootProtectInstalled ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(viewModel.bootProtectInstalled ? "系统级登录前预保护已启用（LaunchDaemon）" : "重启未登录前防护尚未启用")
+                                .font(.subheadline.bold())
+                            Text("在输入密码登录前就立即锁定 \(viewModel.settings.batteryChargeLimitPercent)% 充电上限并关闭登录界面键盘灯，防止停在登录界面时充至 100%。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if viewModel.bootProtectInstalled {
+                            Button("重新同步") {
+                                viewModel.installBootProtectDaemon()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("移除") {
+                                viewModel.removeBootProtectDaemon()
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button("一键安装（需管理员密码）") {
+                                viewModel.installBootProtectDaemon()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .foregroundStyle(.black)
+                        }
+                    }
                 }
                 .padding(12)
             }
